@@ -146,7 +146,13 @@ function EditProfile({ card }: { card: PlayerCard }) {
   const { agents, statsEnabled } = useBoot();
   const load = useStore((s) => s.load);
   const players = useStore((s) => s.players);
-  const others = [...players.values()].filter((p) => p.id !== card.id).sort((a, b) => a.name.localeCompare(b.name));
+  // The bot also knows everyone who has sat in voice, and not all of them play.
+  const others = [...players.values()].filter((p) => p.id !== card.id && (p.riot || p.games > 0)).sort((a, b) => a.name.localeCompare(b.name));
+  const choices = (kind: 'prefer' | 'avoid') => {
+    const chosen = players.get(card[kind] ?? '');
+    const list = chosen && !others.includes(chosen) ? [chosen, ...others] : others;
+    return list.filter((p) => p.id !== card[kind === 'prefer' ? 'avoid' : 'prefer']);
+  };
   const save = (change: { roles?: Role[]; agent?: string | null; prefer?: string | null; avoid?: string | null }) => attempt(api('/me', { method: 'PATCH', body: change }));
   const signOut = async () => {
     await fetch('/auth/logout', { method: 'POST' });
@@ -174,12 +180,12 @@ function EditProfile({ card }: { card: PlayerCard }) {
                 <h3><label htmlFor={kind}>{kind === 'prefer' ? 'Prefer on your team' : 'Avoid on your team'}</label></h3>
                 <select id={kind} value={card[kind] ?? ''} onChange={(e) => save({ [kind]: e.target.value || null })}>
                   <option value="">Nobody</option>
-                  {others.filter((p) => p.id !== card[kind === 'prefer' ? 'avoid' : 'prefer']).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {choices(kind).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </div>
             ))}
           </div>
-          <p className="muted">Auto-balance follows these when the teams stay about as even. Captains see them in the draft, and so does everyone else.</p>
+          <p className="muted">People are listed once they link a Riot ID or play a 10-man. Auto-balance follows these when the teams stay about as even. Captains see them in the draft, and so does everyone else.</p>
         </div>
         {statsEnabled && (
           <div>
