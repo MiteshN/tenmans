@@ -144,12 +144,16 @@ describe('someone who has only ever used Discord', () => {
     expect((await command(YOU, 'tenmans')).content).toBe("You already had a lobby open, so I've moved it here.");
   });
 
-  it('is named on the lobby when someone else adds them from voice', async () => {
+  it('is only added from voice once they play', async () => {
     const lobby = app.create('kai');
     await vi.waitFor(() => expect(discord.messages).toHaveLength(1));
-    discord.sitIn(YOU, LOUNGE);
-    await vi.waitFor(() => expect(app.fillFromVoice(lobby.id, { id: 'kai', admin: false })).toBe(1));
-    await vi.waitFor(() => expect(shown(discord.messages[0]!)).toMatch(/No Riot ID yet[^}]*<@100000000000000001>/), 3000);
+    for (const id of [YOU, FRIEND]) discord.sitIn(id, LOUNGE);
+    await vi.waitFor(() => expect(app.voiceMembers()).toEqual([YOU, FRIEND]));
+    expect((await press(FRIEND, lobby.id, 'fill')).content).toBe('Only the host can do that.');
+    expect(app.fillFromVoice(lobby.id, { id: 'kai', admin: false })).toBe(0);
+    await app.linkRiot(YOU, 'Mika#NA1');
+    expect(app.fillFromVoice(lobby.id, { id: 'kai', admin: false })).toBe(1);
+    expect(app.lobby(lobby.id).members).toEqual(['kai', YOU]); // Not the friend who only came to talk.
   });
 });
 
@@ -204,6 +208,8 @@ describe('test mode', () => {
       for (const message of discord.messages) for (const id of message.body.allowedMentions?.users ?? []) expect(real(id)).toBe(true);
       expect(everything).toContain('*(pretend)*');
       // You linked, so your stats come in with the scoreboard.
+      // Your friend never linked, but has played now, so voice adds you both.
+      expect(app.fillFromVoice(app.create('kai').id, { id: 'kai', admin: false })).toBe(2);
       expect(store.match(1)!.lines.find((line) => line.playerId === YOU)!.kills).not.toBeNull();
     });
   }

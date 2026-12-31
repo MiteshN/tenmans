@@ -392,7 +392,7 @@ export class DiscordBot implements Community {
         act({ type: 'settings', settings: { bestOf: nextFormat(this.app.lobby(lobbyId).settings.bestOf) } });
         break;
       case 'fill':
-        if (this.app.fillFromVoice(lobbyId, member) === 0) throw new LobbyError('Nobody new is in voice.');
+        if (this.app.fillFromVoice(lobbyId, member) === 0) throw new LobbyError('Nobody to add. Anyone new has to press Join themselves the first time.');
         break;
       case 'vote':
         act({ type: 'vote', option: Number(arg) });

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
+import { plays } from '../../../server/core/lobby.ts';
 import type { AgentTally, PlayerCard, Profile, ProfileMate, Role } from '../../../shared/types.ts';
 import { EloChart } from '../EloChart.tsx';
 import { api, attempt, fixed, percent, useApi, useTitle } from '../lib.ts';
@@ -146,8 +147,7 @@ function EditProfile({ card }: { card: PlayerCard }) {
   const { agents, statsEnabled } = useBoot();
   const load = useStore((s) => s.load);
   const players = useStore((s) => s.players);
-  // The bot also knows everyone who has sat in voice, and not all of them play.
-  const others = [...players.values()].filter((p) => p.id !== card.id && (p.riot || p.games > 0)).sort((a, b) => a.name.localeCompare(b.name));
+  const others = [...players.values()].filter((p) => p.id !== card.id && plays(p)).sort((a, b) => a.name.localeCompare(b.name));
   const choices = (kind: 'prefer' | 'avoid') => {
     const chosen = players.get(card[kind] ?? '');
     const list = chosen && !others.includes(chosen) ? [chosen, ...others] : others;

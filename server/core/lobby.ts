@@ -2,7 +2,7 @@
 // Pure: takes a lobby and an action, returns the next lobby. The website and the
 // Discord bot both go through here, so they can never disagree about what's allowed.
 
-import type { BestOf, GameId, Lobby, LobbyAction, LobbySettings, Side, TeamIndex } from '../../shared/types.ts';
+import type { BestOf, GameId, Lobby, LobbyAction, LobbySettings, PlayerCard, Side, TeamIndex } from '../../shared/types.ts';
 import { fairTeams, type BalancePlayer } from './balance.ts';
 
 export const TEAM_SIZE = 5;
@@ -11,6 +11,9 @@ const VOTE_SECONDS = 45;
 
 /** A rule was broken. The message is shown to the player as is. */
 export class LobbyError extends Error {}
+
+/** The bot knows everyone who has sat in voice, and not all of them play. */
+export const plays = (card: Pick<PlayerCard, 'riot' | 'games'>) => card.riot !== null || card.games > 0;
 
 export type Context = {
   actorId: string;

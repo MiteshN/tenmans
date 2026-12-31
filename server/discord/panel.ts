@@ -98,7 +98,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
       const playing = starters(lobby);
       const subs = lobby.members.slice(LOBBY_SIZE);
       const left = LOBBY_SIZE - playing.length;
-      // People added from voice never pressed a button, so this is how they find out.
+      // Whoever closed the private message, or skipped it on the website, can still link from here.
       const unlinked = canLink ? lobby.members.filter((id) => isDiscordId(id) && !card(id)?.riot) : [];
       return {
         embeds: [
@@ -114,7 +114,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
           },
         ],
         components: [
-          row(button('Join', 'join', ButtonStyle.Success), button('Leave', 'leave'), button('Add everyone in voice', 'fill'), ...(unlinked.length > 0 ? [linkButton('Link Riot ID')] : [])),
+          row(button('Join', 'join', ButtonStyle.Success), button('Leave', 'leave'), button('Add players in voice', 'fill'), ...(unlinked.length > 0 ? [linkButton('Link Riot ID')] : [])),
           row(
             button('Start', 'start', ButtonStyle.Primary, '', left > 0),
             button(lobby.settings.mode === 'captains' ? 'Switch to auto-balance' : 'Switch to captains', 'mode'),

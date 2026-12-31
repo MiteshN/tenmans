@@ -1,5 +1,5 @@
 import type { BestOf, CaptainMethod, LobbySettings, MapMethod, Mode } from '../../../shared/types.ts';
-import { LOBBY_SIZE, starters, winsNeeded } from '../../../server/core/lobby.ts';
+import { LOBBY_SIZE, plays, starters, winsNeeded } from '../../../server/core/lobby.ts';
 import { api, attempt } from '../lib.ts';
 import { Peek, positionOf } from '../Peek.tsx';
 import { useMe, usePlayer, useStore } from '../store.ts';
@@ -34,12 +34,12 @@ export function OpenRoom({ lobby, act, isHost }: RoomProps) {
   const subs = lobby.members.slice(LOBBY_SIZE);
   const missing = LOBBY_SIZE - playing.length;
   const volunteering = lobby.volunteers.includes(me.id);
-  const voiceWaiting = [...players.values()].filter((p) => p.inVoice && !lobby.members.includes(p.id)).length;
+  const voiceWaiting = [...players.values()].filter((p) => p.inVoice && plays(p) && !lobby.members.includes(p.id)).length;
   const { settings } = lobby;
   const set = (change: Partial<typeof settings>) => void act({ type: 'settings', settings: change });
   const fill = async () => {
     const result = await attempt(api<{ joined: number }>(`/lobbies/${lobby.id}/fill`, { method: 'POST' }));
-    if (result?.joined === 0) useStore.getState().say('Everyone in voice is already here.');
+    if (result?.joined === 0) useStore.getState().say('Every player in voice is already in a lobby.');
   };
 
   return (

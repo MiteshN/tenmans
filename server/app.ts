@@ -15,7 +15,7 @@ import type {
   TeamIndex,
 } from '../shared/types.ts';
 import { seedElo } from './core/elo.ts';
-import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LobbyError, type Context } from './core/lobby.ts';
+import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LobbyError, plays, type Context } from './core/lobby.ts';
 import type { Choices, LineStats, Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
 import { parseRiotId, StatsError, tierName, type ExternalMatch, type StatsProvider } from './stats/provider.ts';
@@ -259,12 +259,12 @@ export class App extends EventEmitter<AppEvents> {
     return this.commit(applyAction(lobby, action, this.context(actor)), lobby);
   }
 
-  /** Adds everyone sitting in voice. Returns how many joined. */
+  /** Adds the players sitting in voice. Someone new has to join by themselves once. Returns how many joined. */
   fillFromVoice(id: string, actor: Actor): number {
     const lobby = this.lobby(id);
     if (actor.id !== lobby.hostId && !actor.admin) throw new LobbyError('Only the host can do that.');
     if (lobby.status !== 'open') throw new LobbyError('Teams are already being made.');
-    const joining = this.voiceMembers().filter((member) => !this.lobbyOf(member) && this.store.player(member));
+    const joining = this.players().filter((card) => card.inVoice && plays(card) && !this.lobbyOf(card.id)).map((card) => card.id);
     if (joining.length > 0) this.commit({ ...lobby, members: [...lobby.members, ...joining] }, lobby);
     return joining.length;
   }
