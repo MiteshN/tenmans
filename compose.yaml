@@ -1,0 +1,16 @@
+# TrueNAS: Apps > Discover Apps > ⋮ > Install via YAML, then paste this.
+# Before that, make the folder below, put your filled-in .env in it, and give user 568 write access.
+services:
+  tenmans:
+    image: ghcr.io/miteshn/tenmans:latest
+    container_name: tenmans
+    restart: unless-stopped
+    # TrueNAS's built-in "apps" user.
+    user: "568:568"
+    ports:
+      - "30890:8080"
+    env_file:
+      - /mnt/Pool2/apps/tenmans/.env
+    volumes:
+      # The database and cached game art. Back this up: it's every match you've played.
+      - /mnt/Pool2/apps/tenmans/data:/data

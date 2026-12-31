@@ -1,0 +1,271 @@
+// Types shared by the server, the bot and the website.
+
+export type GameId = 'valorant';
+export type TeamIndex = 0 | 1;
+
+export type Mode = 'balanced' | 'captains';
+export type CaptainMethod = 'top' | 'volunteer' | 'random';
+export type MapMethod = 'veto' | 'random';
+export type BestOf = 1 | 3 | 5;
+
+export type LobbySettings = {
+  mode: Mode;
+  captainMethod: CaptainMethod;
+  mapMethod: MapMethod;
+  /** Maps in the series. The same teams play until one of them has won most of them. */
+  bestOf: BestOf;
+  /** Seconds a captain has for each pick or ban. */
+  turnSeconds: number;
+};
+
+export type LobbyStatus =
+  | 'open' // people joining
+  | 'voting' // balanced mode: choosing between fair splits
+  | 'drafting' // captains mode: picking players
+  | 'veto' // banning maps, and picking them in a series
+  | 'side' // one captain picks attack or defense for a map
+  | 'live' // the game is being played
+  | 'finished'
+  | 'cancelled';
+
+export type TeamOption = {
+  teams: [string[], string[]];
+  /** Average Elo per team. */
+  avg: [number, number];
+  /** Chance that team 0 wins, 0..1. */
+  winChance: number;
+  /** How many of these ten people's prefer and avoid picks this split follows. */
+  wishes: { met: number; total: number };
+};
+
+export type DraftPick = { playerId: string; team: TeamIndex; auto: boolean };
+export type MapBan = { map: string; team: TeamIndex; auto: boolean };
+export type Side = 'attack' | 'defense';
+
+/** One map of a lobby. A single game has one, a best of three has three. */
+export type SeriesMap = {
+  map: string;
+  /** Null for the decider and for random maps. */
+  pickedBy: TeamIndex | null;
+  /** The side team 0 starts on. Null until it's chosen. */
+  startSide: Side | null;
+  matchId: number | null;
+  /** Null until it's been played. */
+  score: [number, number] | null;
+};
+
+export type Lobby = {
+  id: string;
+  game: GameId;
+  status: LobbyStatus;
+  hostId: string;
+  createdAt: number;
+  settings: LobbySettings;
+  /** In join order. The first ten play; the rest are subs. */
+  members: string[];
+  volunteers: string[];
+  options: TeamOption[];
+  votes: Record<string, number>;
+  teams: [string[], string[]];
+  captains: [string, string] | null;
+  picks: DraftPick[];
+  mapPool: string[];
+  bans: MapBan[];
+  /** In the order they get played. */
+  maps: SeriesMap[];
+  /** The map being played, or the one waiting for a side. */
+  map: string | null;
+  /** The side team 0 starts on. */
+  startSide: Side | null;
+  /** When the current turn or vote runs out (ms since epoch). */
+  deadline: number | null;
+  matchId: number | null;
+  /** A score waiting for the other team to confirm. */
+  report: { score: [number, number]; by: string } | null;
+};
+
+export type LobbyAction =
+  | { type: 'join' }
+  | { type: 'leave' }
+  | { type: 'kick'; playerId: string }
+  | { type: 'settings'; settings: Partial<LobbySettings> }
+  | { type: 'volunteer'; on: boolean }
+  | { type: 'start' }
+  | { type: 'vote'; option: number }
+  | { type: 'lock'; option?: number }
+  | { type: 'pick'; playerId: string }
+  | { type: 'ban'; map: string }
+  | { type: 'pickMap'; map: string }
+  | { type: 'side'; side: Side }
+  /** `matchId` is the map the score is for, in case the next one has started by now. */
+  | { type: 'report'; score: [number, number]; matchId?: number }
+  | { type: 'confirm' }
+  | { type: 'reject' }
+  | { type: 'reset' }
+  | { type: 'cancel' };
+
+export type Role = 'Duelist' | 'Initiator' | 'Controller' | 'Sentinel';
+
+export type RiotAccount = {
+  handle: string;
+  region: string;
+  tier: number;
+  tierName: string;
+  rr: number;
+  peakTier: number;
+  peakTierName: string;
+  updatedAt: number;
+};
+
+export type AgentTally = { agent: string; games: number; wins: number; acs: number | null; kd: number | null };
+
+/** What someone plays outside 10-mans, from their Valorant history. */
+export type PlayedAgents = {
+  queue: 'ranked' | 'unrated';
+  /** The act these games are from. Null if they've barely played it, and these are just their latest games. */
+  act: string | null;
+  games: number;
+  /** Most played first. */
+  agents: AgentTally[];
+};
+
+/** What everyone sees about a player in lists, lobbies and drafts. */
+export type PlayerCard = {
+  id: string;
+  name: string;
+  avatar: string | null;
+  elo: number;
+  games: number;
+  wins: number;
+  losses: number;
+  /** Positive for a win streak, negative for a losing streak. */
+  streak: number;
+  /** Last five results, newest last. */
+  form: boolean[];
+  /** Average combat score and K/D over their 10-mans, when we have scoreboards. */
+  acs: number | null;
+  kd: number | null;
+  /** The roles they say they play. */
+  roles: Role[];
+  /** The role they actually play most: in Valorant this act, else in 10-mans, else the first one they chose. */
+  position: Role | null;
+  /** Their top agents in Valorant, and in 10-mans. */
+  played: PlayedAgents | null;
+  customAgents: { agent: string; games: number }[];
+  /** One person they'd like on their team, and one they'd rather not have. */
+  prefer: string | null;
+  avoid: string | null;
+  /** The agent shown on their card: chosen by them, or the one they play most this act. */
+  agent: string | null;
+  /** They picked that agent themselves, instead of it being their most played. */
+  agentChosen: boolean;
+  riot: RiotAccount | null;
+  /** In a voice channel right now. */
+  inVoice: boolean;
+};
+
+export type MatchLine = {
+  playerId: string;
+  name: string;
+  avatar: string | null;
+  team: TeamIndex;
+  captain: boolean;
+  eloBefore: number;
+  eloDelta: number;
+  agent: string | null;
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  acs: number | null;
+  adr: number | null;
+  hs: number | null;
+  firstKills: number | null;
+};
+
+/** The series a match belongs to. Teams are the same way round in every map. */
+export type MatchSeries = {
+  id: number;
+  bestOf: BestOf;
+  startedAt: number;
+  /** Maps won per team. Voided maps don't count. */
+  wins: [number, number];
+  maps: { matchId: number; map: string | null; score: [number, number] | null; status: MatchSummary['status'] }[];
+};
+
+export type MatchSummary = {
+  id: number;
+  game: GameId;
+  status: 'live' | 'done' | 'void';
+  map: string | null;
+  score: [number, number] | null;
+  teamNames: [string, string];
+  winChance: number;
+  startedAt: number;
+  endedAt: number | null;
+  hasScoreboard: boolean;
+  /** Null for a single game. */
+  series: MatchSeries | null;
+  lines: MatchLine[];
+};
+
+export type ProfileMap = { map: string; games: number; wins: number };
+export type ProfileMate = { player: Pick<PlayerCard, 'id' | 'name' | 'avatar'>; games: number; wins: number };
+
+export type Profile = {
+  player: PlayerCard;
+  rank: number | null;
+  peakElo: number;
+  history: { matchId: number; at: number; elo: number; delta: number; map: string | null; won: boolean }[];
+  maps: ProfileMap[];
+  /** Agents in 10-mans, and in Valorant itself. */
+  agents: AgentTally[];
+  played: PlayedAgents | null;
+  bestWith: ProfileMate[];
+  worstAgainst: ProfileMate[];
+  matches: MatchSummary[];
+};
+
+export type LadderRow = {
+  playerId: string;
+  /** Rating right now. */
+  elo: number;
+  /** Elo won or lost inside the chosen period. */
+  gained: number;
+  games: number;
+  wins: number;
+  losses: number;
+  acs: number | null;
+  adr: number | null;
+  hs: number | null;
+  kd: number | null;
+};
+
+/** A Valorant act, such as "V26 Act VI". */
+export type Act = { id: string; name: string; start: number; end: number };
+
+export type AgentInfo = { id: string; name: string; role: Role };
+export type MapInfo = { id: string; name: string; sites: string };
+
+export type Bootstrap = {
+  me: { id: string; name: string; avatar: string | null; admin: boolean };
+  agents: AgentInfo[];
+  maps: MapInfo[];
+  mapPool: string[];
+  /** Whether the pool follows Valorant's competitive queue or was set by an admin. */
+  mapPoolSource: 'live' | 'manual' | 'fallback';
+  /** Newest first, only acts that have started. The first one is the current act. */
+  acts: Act[];
+  /** First login: ask for a Riot ID before anything else. */
+  needsRiotId: boolean;
+  demo: boolean;
+  statsEnabled: boolean;
+  serverName: string;
+  voiceMembers: string[];
+};
+
+export type ServerEvent =
+  | { type: 'lobbies'; lobbies: Lobby[]; now: number }
+  | { type: 'players'; players: PlayerCard[] }
+  | { type: 'match'; matchId: number }
+  | { type: 'voice'; members: string[] }
+  | { type: 'content' };
