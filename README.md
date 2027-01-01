@@ -23,6 +23,7 @@ To show it to someone on the same Wi-Fi, run `npm run demo:lan` instead. It prin
 - **Prefer and avoid**: everyone can name one person they'd like on their team and one they wouldn't. See below.
 - **What people play**: their top agents and position this act, from Valorant itself, next to what they play in 10-mans. Hover or tap a player in the lobby, the vote or the draft to see it.
 - **One map, best of 3 or best of 5.** Teams stay the same for the whole series.
+- **Roster**: everyone who plays, with their agent, roles and rank, also before their first 10-man. Filter by role to find a controller.
 - **Map bans and picks** from the live competitive map pool, then a side pick. Each map shows how often both teams' players win on it, in ranked and 10-mans together.
 - **Voice**: when a game starts, both teams move to their own channel. Afterwards everyone moves back.
 - **Getting to ten**: the host can ask for the missing players in Discord. People who turned on tags get one when a lobby opens, too.

@@ -5,7 +5,7 @@ import type { AgentTally, PlayerCard, Profile, ProfileMate, Role } from '../../.
 import { EloChart } from '../EloChart.tsx';
 import { api, attempt, fixed, percent, useApi, useTitle } from '../lib.ts';
 import { useBoot, useGameArt, usePlayer, useStore } from '../store.ts';
-import { AgentArt, AgentIcon, Avatar, BigName, Button, ConfirmButton, Form, Notice, RankIcon } from '../ui.tsx';
+import { AgentArt, AgentIcon, Avatar, BigName, Button, ConfirmButton, Form, Notice, RankIcon, ROLES } from '../ui.tsx';
 import { MatchList } from './Matches.tsx';
 import { RiotForm } from './Onboarding.tsx';
 
@@ -145,8 +145,6 @@ function Mates({ title, people, against = false }: { title: string; people: Prof
     </section>
   );
 }
-
-const ROLES: Role[] = ['Duelist', 'Initiator', 'Controller', 'Sentinel'];
 
 /** What they play counts by itself. They can only add to it. */
 function RolePicker({ card, onChange }: { card: PlayerCard; onChange: (added: Role[]) => void }) {

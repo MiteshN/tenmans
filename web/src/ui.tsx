@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { Link } from 'react-router';
-import type { PlayerCard } from '../../shared/types.ts';
+import type { PlayerCard, Role } from '../../shared/types.ts';
 import { useGameArt, useStore } from './store.ts';
 import { signed, useNow } from './lib.ts';
+
+export const ROLES: Role[] = ['Duelist', 'Initiator', 'Controller', 'Sentinel'];
 
 type Tone = 'primary' | 'plain' | 'danger';
 
@@ -133,6 +135,27 @@ export function Clock({ deadline, total }: { deadline: number | null; total: num
         <span className="clock-bar" style={{ transform: `scaleX(${Math.min(1, left / total)})` }} />
       </span>
     </div>
+  );
+}
+
+/** Somebody's agent, name, role and Elo, for inside a `.slot`. The children are its tags. */
+export function PlayerTile({ player, role, children }: { player: PlayerCard; role: string; children?: ReactNode }) {
+  return (
+    <>
+      <AgentArt agent={player.agent} />
+      {!player.agent && <Avatar player={player} size={72} />}
+      <span className="slot-tags">{children}</span>
+      <span className="slot-name">
+        <span className="slot-who">
+          <BigName as="strong" name={player.name} min={18} />
+          <span className="position">{role}</span>
+        </span>
+        <span className="slot-elo">
+          <RankIcon player={player} size={20} />
+          {player.elo}
+        </span>
+      </span>
+    </>
   );
 }
 

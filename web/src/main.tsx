@@ -10,6 +10,7 @@ import { MatchPage, Matches } from './pages/Matches.tsx';
 import { NightPage } from './pages/Night.tsx';
 import { Onboarding } from './pages/Onboarding.tsx';
 import { PlayerPage } from './pages/Player.tsx';
+import { Roster } from './pages/Roster.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Tonight } from './pages/Tonight.tsx';
 import { VersusPage } from './pages/Versus.tsx';
@@ -43,6 +44,7 @@ function Main() {
           <Route path="/matches" element={<Matches />} />
           <Route path="/matches/:id" element={<MatchPage />} />
           <Route path="/nights/:matchId" element={<NightPage />} />
+          <Route path="/players" element={<Roster />} />
           <Route path="/players/:id" element={<PlayerPage />} />
           <Route path="/versus/:a?/:b?" element={<VersusPage />} />
           <Route path="/settings" element={<Settings />} />
@@ -106,6 +108,7 @@ function Header() {
       <nav className="nav" aria-label="Main">
         <NavLink to="/" end>Tonight</NavLink>
         <NavLink to="/ladder">Ladder</NavLink>
+        <NavLink to="/players">Roster</NavLink>
         <NavLink to="/matches">Matches</NavLink>
         {me.admin && <NavLink to="/settings">Settings</NavLink>}
       </nav>

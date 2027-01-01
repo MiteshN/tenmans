@@ -3,7 +3,7 @@ import { LOBBY_SIZE, plays, starters, winsNeeded } from '../../../server/core/lo
 import { api, attempt } from '../lib.ts';
 import { Peek, positionOf } from '../Peek.tsx';
 import { useMe, usePlayer, useStore } from '../store.ts';
-import { AgentArt, Avatar, BigName, Button, RankIcon, Segmented } from '../ui.tsx';
+import { Button, PlayerTile, Segmented } from '../ui.tsx';
 import type { RoomProps } from './Room.tsx';
 
 export const MODES: { value: Mode; label: string }[] = [
@@ -129,24 +129,12 @@ function Slot({ id, lobby, host, volunteer, onKick }: { id: string; lobby: RoomP
   if (!player) return <span className="slot" />;
   return (
     <Peek player={player} lobby={lobby} className="slot slot-taken">
-      <AgentArt agent={player.agent} />
-      {!player.agent && <Avatar player={player} size={72} />}
-      <div className="slot-tags">
+      <PlayerTile player={player} role={positionOf(player)}>
         {host && <span className="tag">Host</span>}
         {volunteer && <span className="tag">Captain?</span>}
         {!player.inVoice && <span className="tag tag-quiet">Not in voice</span>}
-      </div>
+      </PlayerTile>
       {onKick && <button type="button" className="slot-kick" aria-label={`Remove ${player.name}`} onClick={onKick}>×</button>}
-      <div className="slot-name">
-        <div>
-          <BigName as="strong" name={player.name} min={18} />
-          <p className="position">{positionOf(player)}</p>
-        </div>
-        <span>
-          <RankIcon player={player} size={20} />
-          {player.elo}
-        </span>
-      </div>
     </Peek>
   );
 }

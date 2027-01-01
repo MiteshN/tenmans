@@ -145,7 +145,7 @@ input[aria-invalid='true'] { border-color: var(--down); }
 .bug { display: flex; min-width: 0; height: 34px; font-size: 20px; line-height: 34px; white-space: nowrap; text-decoration: none; }
 .bug > span { padding: 0 12px; }
 .bug-mid { flex: none; background: var(--raise-2); font-variant-numeric: tabular-nums; text-align: center; min-width: 54px; }
-.bug-team { opacity: 0.55; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.bug-team { opacity: 0.55; min-width: 46px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .bug-team.on, .bug:hover .bug-team { opacity: 1; }
 
 .page { width: min(1280px, 100%); margin: 0 auto; padding: var(--gap) var(--gap) 80px; }
@@ -287,13 +287,19 @@ a.who:hover strong, .player-link:hover strong { text-decoration: underline; text
 .slot-tags { position: absolute; z-index: 1; top: 8px; left: 8px; display: grid; justify-items: start; gap: 4px; }
 .slot-name { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; width: 100%; padding: 10px 12px; }
 .slot-name strong { font-size: 32px; overflow-wrap: anywhere; line-height: 1; }
-.slot-name > div { flex: 1; min-width: 0; }
+.slot-who { flex: 1; min-width: 0; }
+.slot-who .position { display: block; }
 .slot-name strong { display: block; }
-.slot-name > span { display: inline-flex; align-items: center; gap: 5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.slot-elo { display: inline-flex; align-items: center; gap: 5px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .slot-kick { position: absolute; z-index: 2; top: 0; right: 0; width: 40px; height: 40px; border: 0; background: none; font-size: 24px; line-height: 1; opacity: 0; }
 .slot:hover .slot-kick, .slot-kick:focus-visible { opacity: 1; }
 .slot-kick:hover { background: #c93a2c; }
 @media (hover: none) { .slot-kick { opacity: 0.8; } }
+a.slot { text-decoration: none; }
+a.slot:hover { background: var(--raise-2); }
+a.slot:hover strong { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 4px; }
+.roster { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.roster-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 16px; }
 .subs { color: var(--ink-2); }
 .setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: var(--gap); padding-top: var(--gap); border-top: 1px solid var(--line); }
 .setting { display: grid; gap: 8px; align-content: start; justify-items: start; }
@@ -628,24 +634,26 @@ a.who:hover strong, .player-link:hover strong { text-decoration: underline; text
   .ballots { grid-template-columns: 1fr; }
   /* No room for both: the icon still leads home. */
   .header:has(.bug) .wordmark { gap: 0; font-size: 0; }
+  .header:has(.bug) .nav a { padding: 0 10px; }
+  .bug { font-size: 17px; }
+  .bug > span { padding: 0 8px; }
+  .bug-team { max-width: 100px; }
 }
 
 @media (max-width: 760px) {
   body { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
   .nav { position: fixed; z-index: 30; inset: auto 0 0; height: calc(58px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: var(--bg); border-top: 1px solid var(--line); }
-  .nav a { flex: 1; justify-content: center; padding: 0 4px; }
+  .nav a, .header:has(.bug) .nav a { flex: 1; justify-content: center; padding: 0 2px; }
   .nav a.active::after { inset: 0 0 auto; }
-  .bug { font-size: 17px; }
   .section-head { flex-wrap: wrap; gap: 2px 16px; }
   .section-head h2 { white-space: nowrap; }
-  .bug > span { padding: 0 8px; }
   .bug-team { max-width: 74px; }
   .toast-area { bottom: calc(70px + env(safe-area-inset-bottom)); }
   .tonight-columns, .player-columns, .ladder-top { grid-template-columns: minmax(0, 1fr); }
   .leader { height: 200px; }
   .leader .agent-art { height: 200%; }
   .open-head { align-items: flex-start; flex-direction: column; gap: 20px; }
-  .slots { grid-template-columns: 1fr 1fr; }
+  .slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .slot { height: 128px; }
   .slot-empty { height: 128px; font-size: 56px; }
   .slot-name strong { font-size: 26px; }
