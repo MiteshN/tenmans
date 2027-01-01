@@ -3,7 +3,7 @@ import { LOBBY_SIZE, plays, starters, winsNeeded } from '../../../server/core/lo
 import { api, attempt } from '../lib.ts';
 import { Peek, positionOf } from '../Peek.tsx';
 import { useMe, usePlayer, useStore } from '../store.ts';
-import { AgentArt, Avatar, Button, RankIcon, Segmented } from '../ui.tsx';
+import { AgentArt, Avatar, BigName, Button, RankIcon, Segmented } from '../ui.tsx';
 import type { RoomProps } from './Room.tsx';
 
 export const MODES: { value: Mode; label: string }[] = [
@@ -139,7 +139,7 @@ function Slot({ id, lobby, host, volunteer, onKick }: { id: string; lobby: RoomP
       {onKick && <button type="button" className="slot-kick" aria-label={`Remove ${player.name}`} onClick={onKick}>×</button>}
       <div className="slot-name">
         <div>
-          <strong>{player.name}</strong>
+          <BigName as="strong" name={player.name} min={18} />
           <p className="position">{positionOf(player)}</p>
         </div>
         <span>

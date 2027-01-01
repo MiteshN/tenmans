@@ -5,7 +5,7 @@ import type { AgentTally, PlayerCard, Profile, ProfileMate, Role } from '../../.
 import { EloChart } from '../EloChart.tsx';
 import { api, attempt, fixed, percent, useApi, useTitle } from '../lib.ts';
 import { useBoot, useGameArt, usePlayer, useStore } from '../store.ts';
-import { AgentArt, AgentIcon, Avatar, Button, ConfirmButton, Form, Notice, RankIcon } from '../ui.tsx';
+import { AgentArt, AgentIcon, Avatar, BigName, Button, ConfirmButton, Form, Notice, RankIcon } from '../ui.tsx';
 import { MatchList } from './Matches.tsx';
 import { RiotForm, RolePicker } from './Onboarding.tsx';
 
@@ -31,7 +31,7 @@ export function PlayerPage() {
       <header className="player-hero">
         <AgentArt agent={card.agent} />
         <div className="player-hero-body">
-          <h1>{card.name}</h1>
+          <BigName as="h1" name={card.name} min={40} />
           {card.position && <p className="player-position">{card.position}{extra.length > 0 && <small>also plays {extra.join(', ')}</small>}</p>}
           <p className="player-elo num">{card.elo} <small>Elo</small></p>
           <p className="player-facts">

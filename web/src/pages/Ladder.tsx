@@ -4,7 +4,7 @@ import type { Award, LadderRow, PlayerCard } from '../../../shared/types.ts';
 import { Awards } from '../Awards.tsx';
 import { fixed, percent, signed, useApi, useTitle } from '../lib.ts';
 import { useBoot, useStore } from '../store.ts';
-import { AgentArt, Avatar, Form, RankIcon, Segmented } from '../ui.tsx';
+import { AgentArt, Avatar, BigName, Form, RankIcon, Segmented } from '../ui.tsx';
 import { Predictors } from './Predictors.tsx';
 
 /** Averages mean nothing after one lucky game, so those boards need a few. */
@@ -92,7 +92,7 @@ function PlayerLadder({ tabs }: { tabs: React.ReactNode }) {
             <AgentArt agent={leaderCard.agent} />
             <span className="leader-text">
               <small>{category.best}</small>
-              <strong>{leaderCard.name}</strong>
+              <BigName as="strong" name={leaderCard.name} />
               <span className="num">{category.show(leader)}</span>
             </span>
           </Link>

@@ -1,13 +1,14 @@
 // HenrikDev's unofficial Valorant API: https://docs.henrikdev.xyz
 // Unofficial means it can change or go down, so nothing here is allowed to break a game night.
 
-import type { Act, AgentTally, PlayedAgents } from '../../shared/types.ts';
+import type { Act, AgentTally, MapTally, PlayedAgents } from '../../shared/types.ts';
 import {
   StatsError,
   type ExternalAccount,
   type ExternalMatch,
   type ExternalPlayer,
   type ExternalRank,
+  type Played,
   type StatsProvider,
 } from './provider.ts';
 
@@ -17,6 +18,9 @@ const MAX_WAIT_S = 60;
 /** Fewer games than this in an act say more about luck than about what someone plays. */
 const ENOUGH_GAMES = 5;
 const LATEST_GAMES = 50;
+/** Maps take longer to add up than agents, so they look further back. Nobody counts for more than this many games on one. */
+const MAP_HISTORY_MS = 180 * 24 * 60 * 60_000;
+const GAMES_PER_MAP = 20;
 
 class HttpError extends Error {
   status: number;
@@ -104,19 +108,19 @@ export function parseMatch(raw: RawMatch): ExternalMatch | null {
 }
 
 export type StoredMatch = {
-  meta: { id: string; started_at: string; season: { id: string } | null };
+  meta: { id: string; map: { name: string } | null; started_at: string; season: { id: string } | null };
   stats: { team: string; character: { id: string } | null; score: number; kills: number; deaths: number };
   teams: { red: number | null; blue: number | null };
 };
 
 /** One of someone's games, however we came by it. */
-export type PlayedGame = { id: string; at: number; act: string | null; agent: string; rounds: number; won: boolean; score: number; kills: number; deaths: number };
+export type PlayedGame = { id: string; at: number; act: string | null; map: string | null; agent: string; rounds: number; won: boolean; score: number; kills: number; deaths: number };
 
 export function parseStored({ meta, stats, teams }: StoredMatch): PlayedGame | null {
   if (!stats.character || teams.red === null || teams.blue === null) return null;
   const [own, other] = stats.team.toLowerCase() === 'red' ? [teams.red, teams.blue] : [teams.blue, teams.red];
   return {
-    id: meta.id, at: Date.parse(meta.started_at), act: meta.season?.id ?? null, agent: stats.character.id,
+    id: meta.id, at: Date.parse(meta.started_at), act: meta.season?.id ?? null, map: meta.map?.name ?? null, agent: stats.character.id,
     rounds: own + other, won: own > other, score: stats.score, kills: stats.kills, deaths: stats.deaths,
   };
 }
@@ -127,7 +131,7 @@ function parseOwn(raw: RawMatch, puuid: string): PlayedGame | null {
   if (!match || !line?.agent) return null;
   const { Red, Blue } = match.score;
   return {
-    id: match.id, at: match.startedAt, act: raw.metadata.season?.id ?? null, agent: line.agent,
+    id: match.id, at: match.startedAt, act: raw.metadata.season?.id ?? null, map: match.map, agent: line.agent,
     rounds: Red + Blue, won: line.side === 'Red' ? Red > Blue : Blue > Red, score: line.acs * (Red + Blue), kills: line.kills, deaths: line.deaths,
   };
 }
@@ -163,6 +167,18 @@ export function tallyAgents(games: PlayedGame[], act: Act | null, queue: PlayedA
   };
 }
 
+/** Wins per map over the last months. */
+export function tallyMaps(games: PlayedGame[], now: number): MapTally[] {
+  const unique = [...new Map(games.map((game) => [game.id, game])).values()].sort((a, b) => b.at - a.at);
+  const totals = new Map<string, MapTally>();
+  for (const { map, at, won } of unique) {
+    if (!map || at < now - MAP_HISTORY_MS) continue;
+    const sum = totals.get(map) ?? { map, games: 0, wins: 0 };
+    if (sum.games < GAMES_PER_MAP) totals.set(map, { map, games: sum.games + 1, wins: sum.wins + Number(won) });
+  }
+  return [...totals.values()];
+}
+
 export class HenrikStats implements StatsProvider {
   readonly enabled = true;
   private key: string;
@@ -195,7 +211,7 @@ export class HenrikStats implements StatsProvider {
     }
   }
 
-  async agents(puuid: string, region: string, act: Act | null): Promise<PlayedAgents | null> {
+  async agents(puuid: string, region: string, act: Act | null): Promise<Played | null> {
     const none = (error: unknown) => {
       if (error instanceof HttpError && error.status === 404) return [];
       throw error;
@@ -209,7 +225,7 @@ export class HenrikStats implements StatsProvider {
         games = [...games, ...latest.map((raw) => parseOwn(raw, puuid)).filter((game) => game !== null)];
       }
       const tally = tallyAgents(games, act, queue);
-      if (tally) return tally;
+      if (tally) return { ...tally, maps: tallyMaps(games, Date.now()) };
     }
     return null;
   }

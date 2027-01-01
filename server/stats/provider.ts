@@ -1,6 +1,9 @@
 // What the app needs from a stats source. HenrikDev is the real one; the demo has a fake.
 
-import type { Act, PlayedAgents } from '../../shared/types.ts';
+import type { Act, MapTally, PlayedAgents } from '../../shared/types.ts';
+
+/** What someone's Valorant history says about them. */
+export type Played = PlayedAgents & { maps: MapTally[] };
 
 export type ExternalAccount = { puuid: string; handle: string; region: string };
 export type ExternalRank = { tier: number; rr: number; peakTier: number };
@@ -33,7 +36,7 @@ export interface StatsProvider {
   account(name: string, tag: string): Promise<ExternalAccount>;
   rank(puuid: string, region: string): Promise<ExternalRank>;
   /** What they play in Valorant this act, or lately if they've barely played it. Null if they haven't at all. */
-  agents(puuid: string, region: string, act: Act | null): Promise<PlayedAgents | null>;
+  agents(puuid: string, region: string, act: Act | null): Promise<Played | null>;
   /** The player's latest finished custom games, newest first. */
   customGames(puuid: string, region: string): Promise<ExternalMatch[]>;
   /** Names of the maps in the competitive queue right now, or null if unknown. */

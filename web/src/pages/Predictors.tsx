@@ -3,7 +3,7 @@ import type { Predictor } from '../../../shared/types.ts';
 import { LEAST_POINTS, START_POINTS } from '../../../server/core/bets.ts';
 import { percent, useApi, whole } from '../lib.ts';
 import { useMe, useStore } from '../store.ts';
-import { AgentArt, Avatar } from '../ui.tsx';
+import { AgentArt, Avatar, BigName } from '../ui.tsx';
 
 /** Who calls the winners best. Lives on the ladder page. */
 export function Predictors({ tabs }: { tabs: React.ReactNode }) {
@@ -28,7 +28,7 @@ export function Predictors({ tabs }: { tabs: React.ReactNode }) {
         {leader && card && (
           <Link className="leader" to={`/players/${card.id}`}>
             <AgentArt agent={card.agent} />
-            <span className="leader-text"><small>Calls it best</small><strong>{card.name}</strong><span className="num">{whole(leader.points)} points</span></span>
+            <span className="leader-text"><small>Calls it best</small><BigName as="strong" name={card.name} /><span className="num">{whole(leader.points)} points</span></span>
           </Link>
         )}
       </header>

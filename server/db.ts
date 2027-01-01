@@ -9,6 +9,7 @@ import type {
   GameId,
   LadderRow,
   Lobby,
+  MapTally,
   MatchLine,
   MatchSeries,
   MatchSummary,
@@ -20,7 +21,9 @@ import type {
 import { average, DEFAULT_ELO, eloChanges, winChance } from './core/elo.ts';
 import type { StoredBet } from './core/bets.ts';
 import { seriesScore } from './core/lobby.ts';
+import { addMaps } from './core/maps.ts';
 import { mvpOf } from './core/recap.ts';
+import type { Played } from './stats/provider.ts';
 
 const SCHEMA = `
 CREATE TABLE players (
@@ -127,6 +130,8 @@ const MIGRATIONS = [
      placed_at INTEGER NOT NULL,
      PRIMARY KEY (match_id, player_id)
    );`,
+  // What people play now comes with their maps, so everyone gets looked up again.
+  `UPDATE accounts SET played_at = 0;`,
 ];
 
 /** Best of the ten in each game, in the same order as mvpOf in core/recap.ts. */
@@ -305,6 +310,15 @@ export class Store {
     );
     for (const row of agents) customAgents.set(row.player_id, [...(customAgents.get(row.player_id) ?? []), { agent: row.agent, games: row.n }]);
 
+    const customMaps = new Map<string, MapTally[]>();
+    const maps = this.all(
+      `SELECT mp.player_id, m.map, count(*) AS games, sum((mp.team = 0) = (m.score_a > m.score_b)) AS wins
+       FROM match_players mp JOIN matches m ON m.id = mp.match_id
+       WHERE m.status = 'done' AND m.game = ? AND m.map IS NOT NULL GROUP BY mp.player_id, m.map`,
+      game,
+    );
+    for (const { player_id, map, games, wins } of maps) customMaps.set(player_id, [...(customMaps.get(player_id) ?? []), { map, games, wins }]);
+
     const mvps = this.mvps(game);
     return this.all(
       `SELECT p.*, r.elo, r.games, r.wins, r.losses, r.streak,
@@ -321,7 +335,9 @@ export class Store {
        ORDER BY coalesce(r.elo, ${DEFAULT_ELO}) DESC, p.name`,
       game,
     ).map((row) => {
-      const played: PlayedAgents | null = row.played ? JSON.parse(row.played) : null;
+      // Saved before maps were counted, it has none yet.
+      const { maps: playedMaps = [], ...history }: Partial<Played> = row.played ? JSON.parse(row.played) : {};
+      const played = row.played ? (history as PlayedAgents) : null;
       const custom = customAgents.get(row.id) ?? [];
       return {
         id: row.id,
@@ -339,6 +355,7 @@ export class Store {
         roles: JSON.parse(row.roles),
         played,
         customAgents: custom,
+        maps: addMaps(playedMaps, customMaps.get(row.id) ?? []),
         prefer: row.prefer_id,
         avoid: row.avoid_id,
         agent: row.agent ?? played?.agents[0]?.agent ?? custom[0]?.agent ?? null,
@@ -388,7 +405,7 @@ export class Store {
   }
 
   /** Leave `played` out to only note that it was tried. The account id guards against someone relinking meanwhile. */
-  saveAgents(game: GameId, puuid: string, at: number, played?: PlayedAgents | null) {
+  saveAgents(game: GameId, puuid: string, at: number, played?: Played | null) {
     this.run('UPDATE accounts SET played_at = ? WHERE game = ? AND external_id = ?', at, game, puuid);
     if (played !== undefined) this.run('UPDATE accounts SET played = ? WHERE game = ? AND external_id = ?', played && JSON.stringify(played), game, puuid);
   }

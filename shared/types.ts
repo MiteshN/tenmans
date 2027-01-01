@@ -125,6 +125,8 @@ export type RiotAccount = {
 
 export type AgentTally = { agent: string; games: number; wins: number; acs: number | null; kd: number | null };
 
+export type MapTally = { map: string; games: number; wins: number };
+
 /** What someone plays outside 10-mans, from their Valorant history. */
 export type PlayedAgents = {
   queue: 'ranked' | 'unrated';
@@ -160,6 +162,8 @@ export type PlayerCard = {
   /** Their top agents in Valorant, and in 10-mans. */
   played: PlayedAgents | null;
   customAgents: { agent: string; games: number }[];
+  /** How they do on each map, in their recent Valorant games and 10-mans together. */
+  maps: MapTally[];
   /** One person they'd like on their team, and one they'd rather not have. */
   prefer: string | null;
   avoid: string | null;

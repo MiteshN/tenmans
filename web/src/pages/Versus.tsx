@@ -3,7 +3,7 @@ import { plays } from '../../../server/core/lobby.ts';
 import type { PlayerCard, TeamIndex, Versus, VersusSide } from '../../../shared/types.ts';
 import { fixed, useApi, useTitle } from '../lib.ts';
 import { useMe, useStore } from '../store.ts';
-import { AgentArt, Notice } from '../ui.tsx';
+import { AgentArt, BigName, Notice } from '../ui.tsx';
 import { MatchList } from './Matches.tsx';
 
 const ROWS: { label: string; value: (side: VersusSide) => number | null; show: (side: VersusSide) => string }[] = [
@@ -34,7 +34,7 @@ export function VersusPage() {
     <div className={`result-side t${side}`}>
       <AgentArt agent={player?.agent} className={side === 0 ? 'art-left' : 'art-right'} />
       <Picker side={side} value={player?.id ?? ''} without={other} onChange={(id) => go(side, id)} />
-      <h2>{player ? <Link to={`/players/${player.id}`}>{player.name}</Link> : 'Who?'}</h2>
+      <BigName as="h2" name={player?.name ?? 'Who?'}>{player ? <Link to={`/players/${player.id}`}>{player.name}</Link> : 'Who?'}</BigName>
       {against && <p className="num">{against[side].wins}</p>}
     </div>
   );

@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
 import type { Award } from '../../shared/types.ts';
 import { useStore } from './store.ts';
-import { AgentArt, MapArt } from './ui.tsx';
+import { AgentArt, BigName, MapArt } from './ui.tsx';
 
 /** What stood out, side by side like the map bans. */
 export function Awards({ awards }: { awards: Award[] }) {
@@ -16,7 +16,7 @@ export function Awards({ awards }: { awards: Award[] }) {
               {player ? <AgentArt agent={player.agent} /> : <MapArt map={map} />}
               <small>{title}</small>
               <span className="award-body">
-                <strong>{player?.name ?? value}</strong>
+                <BigName as="strong" name={player?.name ?? value} />
                 {player && <span className="num">{value}</span>}
                 <span>{note}</span>
               </span>

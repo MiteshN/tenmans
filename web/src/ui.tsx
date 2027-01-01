@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { Link } from 'react-router';
 import type { PlayerCard } from '../../shared/types.ts';
 import { useGameArt, useStore } from './store.ts';
@@ -40,6 +40,36 @@ export function Avatar({ player, size = 32 }: { player: Pick<PlayerCard, 'name' 
 }
 
 /** Large agent art. Falls back to nothing, so layouts must work without it. */
+/** A name as big as its styles say, or smaller if it needs that to stay on one line. Only names that would get smaller than `min` wrap. */
+export function BigName({ as: Tag, name, min = 24, children = name }: { as: 'h1' | 'h2' | 'strong'; name: string; min?: number; children?: ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const box = ref.current!;
+    const text = document.createRange();
+    let width = -1;
+    const fit = () => {
+      width = box.clientWidth;
+      Object.assign(box.style, { fontSize: '', lineHeight: '', whiteSpace: 'nowrap' });
+      const full = parseFloat(getComputedStyle(box).fontSize);
+      text.selectNodeContents(box);
+      const needed = text.getBoundingClientRect().width;
+      if (width === 0 || needed <= width) return;
+      const size = Math.floor((full * (width - 1)) / needed);
+      box.style.fontSize = `${Math.max(size, Math.min(min, full))}px`;
+      if (size < min) Object.assign(box.style, { whiteSpace: 'normal', lineHeight: '1' });
+    };
+    fit();
+    const observer = new ResizeObserver(() => box.clientWidth !== width && fit());
+    observer.observe(box);
+    document.fonts.addEventListener('loadingdone', fit);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener('loadingdone', fit);
+    };
+  }, [name, min]);
+  return <Tag ref={ref as Ref<never>} className="big-name">{children}</Tag>;
+}
+
 export function AgentArt({ agent, className = '' }: { agent: string | null | undefined; className?: string }) {
   const info = useGameArt().agent(agent);
   if (!info) return null;

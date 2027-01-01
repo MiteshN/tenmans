@@ -5,6 +5,7 @@ import { ButtonStyle, ComponentType, type APIActionRowComponent, type APICompone
 import type { Act, Award, Bet, BestOf, LadderRow, Lobby, MatchSummary, Night, PlayerCard, Predictor, TeamIndex, Versus } from '../../shared/types.ts';
 import { payout, STAKES, START_POINTS } from '../core/bets.ts';
 import { average, winChance } from '../core/elo.ts';
+import { mapRecord } from '../core/maps.ts';
 import { currentMap, LOBBY_SIZE, mapStep, remainingMaps, seriesScore, starters, turnOf, undrafted, winsNeeded } from '../core/lobby.ts';
 
 export type Message = { embeds: APIEmbed[]; components: APIActionRowComponent<APIComponentInMessageActionRow>[] };
@@ -208,6 +209,9 @@ export function lobbyMessage(lobby: Lobby, card: FindCard, siteUrl: string, { ca
 
     case 'veto': {
       const picking = mapStep(lobby) === 'pick';
+      const records = remainingMaps(lobby).map((map) => ({ map, teams: lobby.teams.map((team) => mapRecord(team, map, card)) }));
+      const known = records.some(({ teams }) => teams.some((record) => record.rate !== null));
+      const lines = records.map(({ map, teams }) => `**${map}** ${teams.map(({ rate, games }, i) => `${TEAM_MARKS[i]} ${rate === null ? '–' : `${rate}%`} (${games})`).join(' ')}`).join('\n');
       const out = lobby.bans.map((ban) => `${TEAM_MARKS[ban.team]} ~~${ban.map}~~`).join('\n');
       return {
         embeds: [
@@ -215,7 +219,7 @@ export function lobbyMessage(lobby: Lobby, card: FindCard, siteUrl: string, { ca
             title: picking ? 'Map picks' : 'Map bans',
             color,
             description: `${captain} is ${picking ? 'picking' : 'banning'} a map. Time runs out ${ends}.`,
-            fields: [teamField(0), teamField(1), ...mapField, ...(out ? [{ name: 'Banned', value: out }] : [])],
+            fields: [teamField(0), teamField(1), ...mapField, ...(known ? [{ name: 'Wins on each map (games)', value: lines }] : []), ...(out ? [{ name: 'Banned', value: out }] : [])],
           },
         ],
         components: [...rows(remainingMaps(lobby).map((map) => button(map, picking ? 'pickmap' : 'ban', picking ? ButtonStyle.Success : ButtonStyle.Secondary, map))), row(site, host)],

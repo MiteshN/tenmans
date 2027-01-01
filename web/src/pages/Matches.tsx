@@ -7,7 +7,7 @@ import { ScoreForm } from '../room/Live.tsx';
 import { seriesLine, SeriesTiles } from '../Series.tsx';
 import { SwapDialog } from '../SwapDialog.tsx';
 import { useMe, useStore } from '../store.ts';
-import { AgentArt, AgentIcon, Avatar, Button, ConfirmButton, Delta, MapArt, Notice, PlayerLink } from '../ui.tsx';
+import { AgentArt, AgentIcon, Avatar, BigName, Button, ConfirmButton, Delta, MapArt, Notice, PlayerLink } from '../ui.tsx';
 
 /** One game as a strip: both teams, the score and the map. `viewer` shows it from one player's side. */
 function MatchRow({ match, viewer }: { match: MatchSummary; viewer?: string }) {
@@ -162,7 +162,7 @@ export function MatchPage() {
           return (
             <div key={team} className={`result-side t${team} ${winner !== null && winner !== team ? 'result-lost' : ''}`}>
               <AgentArt agent={best?.agent} className={team === 0 ? 'art-left' : 'art-right'} />
-              <h2>{match.teamNames[team]}</h2>
+              <BigName as="h2" name={match.teamNames[team]} />
               <p className="num">{match.score?.[team] ?? '–'}</p>
             </div>
           );

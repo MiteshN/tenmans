@@ -1,6 +1,6 @@
 // Made-up friends who join, draft, vote and play. The demo and the test mode use them; a real server never loads this.
 
-import type { Act, Lobby, MatchSummary, PlayedAgents, Role } from '../shared/types.ts';
+import type { Act, Lobby, MatchSummary, Role } from '../shared/types.ts';
 import type { Actor, App } from './app.ts';
 import { STAKES } from './core/bets.ts';
 import { seedElo, winChance } from './core/elo.ts';
@@ -8,7 +8,7 @@ import { LOBBY_SIZE, mapStep, remainingMaps, turnOf, undrafted } from './core/lo
 import type { Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
 import { HenrikStats } from './stats/henrik.ts';
-import { StatsError, tierName, type ExternalMatch, type ExternalPlayer, type StatsProvider } from './stats/provider.ts';
+import { StatsError, tierName, type ExternalMatch, type ExternalPlayer, type Played, type StatsProvider } from './stats/provider.ts';
 
 export type Friend = { id: string; name: string; tier: number; peak: number; skill: number; roles: Role[]; agents: string[] };
 
@@ -92,7 +92,7 @@ export function playGame(teams: [string[], string[]], agentId: (name: string) =>
 export const FAKE_ID = 'puuid-';
 
 /** A believable act of ranked: mostly their favourite, plus something they don't bring to 10-mans. */
-function madeUpAgents(names: string[], act: Act | null, content: GameContent): PlayedAgents {
+function madeUpAgents(names: string[], act: Act | null, content: GameContent): Played {
   // Its own numbers from the names, so the rest of the made-up history stays the same.
   const roll = (n: number) => ((names.join('').length * 37 + names[0]!.charCodeAt(1) * 13 + n * 53) % 100) / 100;
   const role = content.agents.find((agent) => agent.name === names[0])?.role;
@@ -108,7 +108,11 @@ function madeUpAgents(names: string[], act: Act | null, content: GameContent): P
     })
     .filter((entry) => entry.agent && entry.games > 0)
     .sort((a, b) => b.games - a.games);
-  return { queue: 'ranked', act: act?.name ?? null, games: agents.reduce((sum, entry) => sum + entry.games, 0), agents };
+  const maps = content.pool().maps.map((map, i) => {
+    const games = Math.round(3 + roll(i * 7 + map.length) * 17);
+    return { map, games, wins: Math.round(games * (0.3 + roll(i * 3 + map.charCodeAt(0)) * 0.42)) };
+  });
+  return { queue: 'ranked', act: act?.name ?? null, games: agents.reduce((sum, entry) => sum + entry.games, 0), agents, maps };
 }
 
 /** Made-up results for made-up games. Riot IDs people type in are still looked up for real, if there's a key. */

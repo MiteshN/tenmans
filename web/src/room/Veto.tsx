@@ -1,10 +1,15 @@
 import type { Lobby, TeamIndex } from '../../../shared/types.ts';
 import { mapStep, mapSteps, mapStepsMade, mapTurn, remainingMaps, turnOf } from '../../../server/core/lobby.ts';
+import { mapRecord, type MapRecord } from '../../../server/core/maps.ts';
+import { useStore } from '../store.ts';
 import { Clock, MapArt } from '../ui.tsx';
 import { otherTeam, useTeams, type RoomProps } from './Room.tsx';
 
 export function VetoRoom({ lobby, act, myTurn }: RoomProps) {
   const teams = useTeams(lobby);
+  const players = useStore((s) => s.players);
+  // Nothing to show until somebody's games have been looked up.
+  const known = lobby.teams.flat().some((id) => players.get(id)?.maps.length);
   const turn = turnOf(lobby)!;
   const picking = mapStep(lobby) === 'pick';
   const { bestOf } = lobby.settings;
@@ -21,22 +26,40 @@ export function VetoRoom({ lobby, act, myTurn }: RoomProps) {
       {bestOf > 1 && <Steps lobby={lobby} name={teams.name} />}
       <ul className="strips">
         {lobby.mapPool.map((map) => {
+          const records = lobby.teams.map((team) => mapRecord(team, map, (id) => players.get(id)));
           const ban = lobby.bans.find((b) => b.map === map);
           const order = lobby.maps.findIndex((m) => m.map === map);
           const by = ban?.team ?? lobby.maps[order]?.pickedBy ?? null;
-          const label = ban ? `${map}, banned by ${teams.name(ban.team)}` : by !== null ? `${map}, picked by ${teams.name(by)} as map ${order + 1}` : `${picking ? 'Pick' : 'Ban'} ${map}`;
+          const label = ban ? `${map}, banned by ${teams.name(ban.team)}` : by !== null ? `${map}, picked by ${teams.name(by)} as map ${order + 1}` : `${picking ? 'Pick' : 'Ban'} ${map}. ${records.map(({ rate, games }, i) => `${teams.name(i as TeamIndex)}: ${rate === null ? 'too few games' : `${rate}% of ${games} games won`}`).join(', ')}`;
           return (
             <li key={map} className={`strip ${ban ? 'strip-out' : by !== null ? 'strip-picked' : ''}`}>
               <button type="button" disabled={by !== null || myTurn === null} onClick={() => act({ type: picking ? 'pickMap' : 'ban', map })} aria-label={label}>
                 <MapArt map={map} />
                 <span className="strip-name">{map}</span>
+                {by === null && known && <Records records={records} name={teams.name} />}
                 {by !== null ? <span className={`strip-ban t${by}`}>{ban ? teams.name(by) : `Map ${order + 1}`}</span> : <span className="strip-hint">{picking ? 'Pick' : 'Ban'}</span>}
               </button>
             </li>
           );
         })}
       </ul>
+      {known && <p className="veto-note">The numbers are how often each team's players win on that map: ranked games from the last six months and 10-mans, added up.</p>}
     </div>
+  );
+}
+
+function Records({ records, name }: { records: MapRecord[]; name: (team: TeamIndex) => string }) {
+  const [a, b] = records.map((record) => record.rate ?? 0) as [number, number];
+  return (
+    <span className="records">
+      {records.map(({ games, rate }, team) => (
+        <span key={team} className={`record record-${team} ${(team === 0 ? a > b : b > a) ? 'record-best' : ''}`}>
+          <small>{name(team as TeamIndex)}</small>
+          <strong className="num">{rate === null ? '–' : `${rate}%`}</strong>
+          <small className="record-games">{games} {games === 1 ? 'game' : 'games'}</small>
+        </span>
+      ))}
+    </span>
   );
 }
 

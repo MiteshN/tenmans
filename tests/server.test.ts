@@ -10,7 +10,8 @@ import { Store } from '../server/db.ts';
 import { lobbyMessage, parseCustomId, resultMessage } from '../server/discord/panel.ts';
 import { safePath } from '../server/http/auth.ts';
 import { GameContent, parseActs } from '../server/stats/content.ts';
-import { HenrikStats, parseMatch, parseStored, tallyAgents, type PlayedGame, type RawMatch } from '../server/stats/henrik.ts';
+import { mapRecord } from '../server/core/maps.ts';
+import { HenrikStats, parseMatch, parseStored, tallyAgents, tallyMaps, type PlayedGame, type RawMatch } from '../server/stats/henrik.ts';
 import { noStats, parseRiotId, tierName, type ExternalMatch, type StatsProvider } from '../server/stats/provider.ts';
 
 const ids = Array.from({ length: 10 }, (_, i) => `p${i}`);
@@ -273,7 +274,7 @@ describe('a series night', () => {
     expect(upgraded.player('p0')!.name).toBe('Zero');
     upgraded.close();
     // The way it was is still there, in case the update went wrong.
-    const before = new DatabaseSync(join(dir, 'backups', 'before-update-4.db'), { readOnly: true });
+    const before = new DatabaseSync(join(dir, 'backups', 'before-update-5.db'), { readOnly: true });
     expect(before.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
     expect(before.prepare('SELECT map FROM matches').get()).toEqual({ map: 'Bind' });
     before.close();
@@ -360,7 +361,7 @@ describe('stats parsing', () => {
 describe('what people play', () => {
   const act = { id: 'act-6', name: 'V26 Act VI', start: 0, end: 1 };
   const game = (agent: string, over: Partial<PlayedGame> = {}): PlayedGame => ({
-    id: `g${Math.random()}`, at: 1, act: act.id, agent, rounds: 20, won: true, score: 4000, kills: 15, deaths: 10, ...over,
+    id: `g${Math.random()}`, at: 1, act: act.id, map: null, agent, rounds: 20, won: true, score: 4000, kills: 15, deaths: 10, ...over,
   });
 
   it('counts this act only, most played first', () => {
@@ -384,11 +385,11 @@ describe('what people play', () => {
 
   it('reads a stored match from the right side', () => {
     const stored = {
-      meta: { id: 'm', started_at: '2026-12-28T05:50:21Z', season: { id: 'act-6' } },
+      meta: { id: 'm', map: { name: 'Ascent' }, started_at: '2026-12-28T05:50:21Z', season: { id: 'act-6' } },
       stats: { team: 'Blue', character: { id: 'sova' }, score: 3897, kills: 16, deaths: 11 },
       teams: { red: 13, blue: 7 },
     };
-    expect(parseStored(stored)).toMatchObject({ id: 'm', act: 'act-6', agent: 'sova', rounds: 20, won: false });
+    expect(parseStored(stored)).toMatchObject({ id: 'm', act: 'act-6', map: 'Ascent', agent: 'sova', rounds: 20, won: false });
     expect(parseStored({ ...stored, teams: { red: null, blue: null } })).toBeNull();
   });
 
@@ -404,16 +405,53 @@ describe('what people play', () => {
     vi.unstubAllGlobals();
   });
 
+  it('counts wins per map over six months, and lets nobody count for too much', () => {
+    const DAY = 24 * 60 * 60_000;
+    const now = 1000 * DAY;
+    const on = (map: string | null, daysAgo: number, won: boolean, id?: string) => game('jett', { map, at: now - daysAgo * DAY, won, ...(id ? { id } : {}) });
+    const games = [
+      on('Bind', 1, true, 'same'), on('Bind', 1, true, 'same'), on('Bind', 170, false), on('Bind', 181, true), on(null, 1, true),
+      // The latest twenty are losses. The older wins don't fit any more.
+      ...Array.from({ length: 30 }, (_, i) => on('Haven', 1 + i, i >= 20)),
+    ];
+    expect(tallyMaps(games, now)).toEqual([{ map: 'Bind', games: 2, wins: 1 }, { map: 'Haven', games: 20, wins: 0 }]);
+  });
+
+  it('adds ranked games and 10-mans together for each map', async () => {
+    link();
+    const play = (map: string, score: [number, number], status = 'done') => {
+      const raw = store as unknown as { db: DatabaseSync };
+      const { lastInsertRowid: id } = raw.db.prepare("INSERT INTO matches (game, status, map, score_a, score_b, started_at, ended_at) VALUES ('valorant', ?, ?, ?, ?, 1, 2)").run(status, map, ...score);
+      ids.forEach((player, i) => raw.db.prepare('INSERT INTO match_players (match_id, player_id, team, slot, elo_before, elo_delta) VALUES (?, ?, ?, ?, 0, 0)').run(id, player, i < 5 ? 0 : 1, i % 5));
+    };
+    play('Ascent', [13, 5]);
+    play('Ascent', [13, 9]);
+    play('Ascent', [4, 13]);
+    play('Ascent', [13, 0], 'void');
+    play('Bind', [2, 13]);
+    store.saveAgents('valorant', 'u-p0', 1, { queue: 'ranked', act: null, games: 9, agents: [], maps: [{ map: 'Ascent', games: 8, wins: 2 }] });
+    const maps = Object.fromEntries(app.players().map((p) => [p.id, Object.fromEntries(p.maps.map((m) => [m.map, [m.wins, m.games]]))]));
+    expect(maps.p0).toEqual({ Ascent: [4, 11], Bind: [0, 1] });
+    expect(maps.p7).toEqual({ Ascent: [1, 3], Bind: [1, 1] });
+    expect(app.players().find((p) => p.id === 'p0')!.played).not.toHaveProperty('maps');
+
+    const find = (id: string) => app.players().find((p) => p.id === id);
+    expect(mapRecord(ids.slice(0, 5), 'Ascent', find)).toEqual({ wins: 12, games: 23, rate: 52 });
+    expect(mapRecord(ids.slice(5), 'Ascent', find)).toEqual({ wins: 5, games: 15, rate: 33 });
+    expect(mapRecord(['p0', 'nobody'], 'Bind', find)).toEqual({ wins: 0, games: 1, rate: null });
+    expect(mapRecord(ids, 'Lotus', find)).toEqual({ wins: 0, games: 0, rate: null });
+  });
+
   it('puts their top agent this act on their card, with the role to match', async () => {
     link();
     const content = app.content as unknown as { content: { agents: { id: string; name: string; role: string }[] } };
     content.content.agents = [{ id: 'jett', name: 'Jett', role: 'Duelist' }, { id: 'omen', name: 'Omen', role: 'Controller' }, { id: 'clove', name: 'Clove', role: 'Controller' }];
-    app.stats.agents = async () => tallyAgents([game('jett'), game('jett'), game('jett'), game('omen'), game('omen'), game('clove'), game('clove')], act, 'ranked');
+    app.stats.agents = async () => ({ ...tallyAgents([game('jett'), game('jett'), game('jett'), game('omen'), game('omen'), game('clove'), game('clove')], act, 'ranked')!, maps: [{ map: 'Ascent', games: 4, wins: 3 }] });
     const card = () => app.players().find((p) => p.id === 'p0')!;
     expect(card()).toMatchObject({ agent: null, position: null, played: null });
     await app.refreshAgents();
     // Jett is the most played agent, but controllers together are the most played role.
-    expect(card()).toMatchObject({ agent: 'jett', position: 'Controller', played: { games: 7 } });
+    expect(card()).toMatchObject({ agent: 'jett', position: 'Controller', played: { games: 7 }, maps: [{ map: 'Ascent', games: 4, wins: 3 }] });
     app.setChoices('p0', { agent: 'omen' });
     expect(card()).toMatchObject({ agent: 'omen', agentChosen: true, position: 'Controller' });
     // A different Riot account starts over.
@@ -508,10 +546,22 @@ describe('discord messages', () => {
           expect(row.components.length).toBeLessThanOrEqual(5);
           for (const c of row.components) if ('custom_id' in c) expect(parseCustomId(c.custom_id)?.lobbyId).toBe(lobby.id);
         }
-        for (const field of message.embeds[0]!.fields ?? []) expect(field.value.length).toBeGreaterThan(0);
+        for (const field of message.embeds[0]!.fields ?? []) {
+          expect(field.value.length).toBeGreaterThan(0);
+          expect(field.value.length).toBeLessThanOrEqual(1024);
+        }
       }
     };
     app.on('lobby', check);
+    // The biggest pool there is, with records on every map.
+    const pool = ['Abyss', 'Ascent', 'Bind', 'Breeze', 'Corrode', 'Fracture', 'Haven', 'Icebox', 'Lotus', 'Pearl', 'Split', 'Summit', 'Sunset'];
+    vi.spyOn(app.content, 'pool').mockReturnValue({ maps: pool, source: 'manual' });
+    link();
+    for (const id of ids) store.saveAgents('valorant', `u-${id}`, 1, { queue: 'ranked', act: null, games: 1, agents: [], maps: pool.map((map, i) => ({ map, games: 20, wins: i })) });
+    let veto = '';
+    app.on('lobby', (lobby) => {
+      if (lobby.status === 'veto' && !veto) veto = JSON.stringify(lobbyMessage(lobby, card, 'https://example.test'));
+    });
     for (const settings of [{ mode: 'captains' }, { mode: 'balanced' }, { mode: 'captains', bestOf: 3 }, { mode: 'balanced', bestOf: 5 }] as const) {
       const lobby = app.create('p0', settings);
       for (const id of ids.slice(1)) app.act(lobby.id, { id, admin: false }, { type: 'join' });
@@ -532,6 +582,8 @@ describe('discord messages', () => {
       expect(resultMessage(store.match(live.matchId!)!, 'https://example.test').embeds[0]!.title).toContain('wins 13-11');
       if (live.settings.bestOf > 1) app.act(lobby.id, { id: 'p0', admin: true }, { type: 'cancel' });
     }
+    expect(veto).toContain('**Ascent** 🟦 5% (100) 🟨 5% (100)');
+    expect(veto).toContain('**Sunset** 🟦 60% (100) 🟨 60% (100)');
   });
 });
 

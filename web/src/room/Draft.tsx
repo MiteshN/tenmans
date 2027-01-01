@@ -4,7 +4,7 @@ import { TEAM_SIZE, turnOf, undrafted } from '../../../server/core/lobby.ts';
 import { fixed } from '../lib.ts';
 import { useStore } from '../store.ts';
 import { Peek, positionOf } from '../Peek.tsx';
-import { AgentArt, AgentIcon, Avatar, Button, Clock, Form, RankIcon } from '../ui.tsx';
+import { AgentArt, AgentIcon, Avatar, BigName, Button, Clock, Form, RankIcon } from '../ui.tsx';
 import { useTeams, type RoomProps } from './Room.tsx';
 
 /** One side of the screen: the captain up top, then everyone they've picked. */
@@ -17,7 +17,7 @@ export function TeamSlab({ lobby, team, active }: { lobby: RoomProps['lobby']; t
     <section className={`slab t${team} ${active ? 'slab-active' : ''}`} aria-label={`Team ${teams.name(team)}`}>
       <AgentArt agent={captain?.agent} className={team === 0 ? 'art-left' : 'art-right'} />
       <header>
-        <h2>{teams.name(team)}</h2>
+        <BigName as="h2" name={teams.name(team)} />
         <p className="num">{teams.avg(team)} <small>avg Elo</small></p>
       </header>
       <ol>
