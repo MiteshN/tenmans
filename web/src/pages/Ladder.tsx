@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import type { LadderRow, PlayerCard } from '../../../shared/types.ts';
+import type { Award, LadderRow, PlayerCard } from '../../../shared/types.ts';
+import { Awards } from '../Awards.tsx';
 import { fixed, percent, signed, useApi, useTitle } from '../lib.ts';
 import { useBoot, useStore } from '../store.ts';
-import { AgentArt, Avatar, Form, RankIcon } from '../ui.tsx';
+import { AgentArt, Avatar, Form, RankIcon, Segmented } from '../ui.tsx';
+import { Predictors } from './Predictors.tsx';
 
 /** Averages mean nothing after one lucky game, so those boards need a few. */
 const MIN_GAMES = 3;
@@ -26,11 +28,24 @@ const REST: Category[] = [
   { id: 'acs', label: 'ACS', value: (r) => r.acs, show: (r) => fixed(r.acs), average: true, best: 'Best combat score' },
   { id: 'kd', label: 'K/D', value: (r) => r.kd, show: (r) => fixed(r.kd, 2), average: true, best: 'Best K/D' },
   { id: 'adr', label: 'Damage', value: (r) => r.adr, show: (r) => fixed(r.adr), average: true, best: 'Most damage per round' },
+  { id: 'mvps', label: 'MVPs', value: (r) => r.mvps, show: (r) => String(r.mvps), best: 'Most MVPs' },
   { id: 'hs', label: 'Headshots', value: (r) => r.hs, show: (r) => (r.hs === null ? '–' : `${Math.round(r.hs * 100)}%`), average: true, best: 'Best headshot rate' },
 ];
 
+const BOARDS = [
+  { value: 'players', label: 'Players' },
+  { value: 'predictions', label: 'Predictions' },
+] as const;
+
 export function Ladder() {
-  useTitle('Ladder');
+  const [params, setParams] = useSearchParams();
+  const board = params.get('board') === 'predictions' ? 'predictions' : 'players';
+  useTitle(board === 'predictions' ? 'Predictions' : 'Ladder');
+  const tabs = <Segmented label="Which ladder" options={[...BOARDS]} value={board} onChange={(value) => setParams(value === 'players' ? {} : { board: value })} />;
+  return board === 'predictions' ? <Predictors tabs={tabs} /> : <PlayerLadder tabs={tabs} />;
+}
+
+function PlayerLadder({ tabs }: { tabs: React.ReactNode }) {
   const { acts, me } = useBoot();
   const players = useStore((s) => s.players);
   const change = useStore((s) => s.match?.seq);
@@ -41,6 +56,7 @@ export function Ladder() {
   const period = params.get('act') ?? acts[0]?.id ?? 'all';
   const act = acts.find((a) => a.id === period);
   const { data } = useApi<LadderRow[]>(act ? `/ladder?act=${act.id}` : '/ladder', change);
+  const awards = useApi<Award[]>(act ? `/acts/${act.id}/awards` : null, change).data;
   const categories = [act ? GAINED : ELO, ...REST];
   const category = categories.find((c) => c.id === sort) ?? categories[0]!;
 
@@ -56,6 +72,7 @@ export function Ladder() {
       <header className="ladder-top">
         <div className="ladder-title">
           <h1>Ladder</h1>
+          {tabs}
           <div className="period">
             {acts[0] && <button type="button" aria-pressed={period === acts[0].id} onClick={() => setParams({ act: acts[0]!.id })}>This act</button>}
             <button type="button" aria-pressed={!act} onClick={() => setParams({ act: 'all' })}>All time</button>
@@ -109,6 +126,12 @@ export function Ladder() {
         </div>
       )}
       {category.average && <p className="muted footnote">You need {MIN_GAMES} games in the period to be ranked here.</p>}
+      {awards && awards.length > 0 && (
+        <section className="ladder-awards">
+          <header className="section-head"><h2>{act === acts[0] ? 'The act so far' : 'How the act went'}</h2></header>
+          <Awards awards={awards} />
+        </section>
+      )}
     </div>
   );
 }

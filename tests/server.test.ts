@@ -265,12 +265,18 @@ describe('a series night', () => {
     const raw = new DatabaseSync(path);
     raw.exec("DROP INDEX matches_by_series; ALTER TABLE matches DROP COLUMN series_id; ALTER TABLE matches DROP COLUMN best_of; PRAGMA user_version = 1;");
     raw.exec('ALTER TABLE players DROP COLUMN prefer_id; ALTER TABLE players DROP COLUMN avoid_id; ALTER TABLE accounts DROP COLUMN played; ALTER TABLE accounts DROP COLUMN played_at;');
+    raw.exec('DROP TABLE bets; ALTER TABLE players DROP COLUMN pings; ALTER TABLE match_players DROP COLUMN played_as;');
     raw.exec("INSERT INTO matches (game, status, map, score_a, score_b, started_at, ended_at) VALUES ('valorant', 'done', 'Bind', 13, 4, 1, 2)");
     raw.close();
     const upgraded = new Store(path);
     expect(upgraded.match(1)).toMatchObject({ map: 'Bind', score: [13, 4], series: null });
     expect(upgraded.player('p0')!.name).toBe('Zero');
     upgraded.close();
+    // The way it was is still there, in case the update went wrong.
+    const before = new DatabaseSync(join(dir, 'backups', 'before-update-4.db'), { readOnly: true });
+    expect(before.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
+    expect(before.prepare('SELECT map FROM matches').get()).toEqual({ map: 'Bind' });
+    before.close();
     new Store(path).close();
     rmSync(dir, { recursive: true });
   });

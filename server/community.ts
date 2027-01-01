@@ -12,4 +12,6 @@ export interface Community {
   splitVoice(lobby: Lobby): Promise<number>;
   /** Brings everyone back together and removes the team channels. */
   mergeVoice(lobbyId: string): Promise<number>;
+  /** Tags these people where the lobby is posted, and says how many are still needed. */
+  callPlayers(lobby: Lobby, ids: string[], missing: number): Promise<void>;
 }

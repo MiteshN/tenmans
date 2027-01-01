@@ -7,12 +7,15 @@ import { seriesScore, turnOf } from '../../server/core/lobby.ts';
 import { Ladder } from './pages/Ladder.tsx';
 import { Login } from './pages/Login.tsx';
 import { MatchPage, Matches } from './pages/Matches.tsx';
+import { NightPage } from './pages/Night.tsx';
 import { Onboarding } from './pages/Onboarding.tsx';
 import { PlayerPage } from './pages/Player.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Tonight } from './pages/Tonight.tsx';
+import { VersusPage } from './pages/Versus.tsx';
 import { Room } from './room/Room.tsx';
 import { useBoot, usePlayer, useStore } from './store.ts';
+import { TurnAlert } from './sound.tsx';
 import { useNow } from './lib.ts';
 import { Avatar, Button, Notice, Toast } from './ui.tsx';
 
@@ -31,6 +34,7 @@ function Main() {
       <Header />
       <ScrollToTop />
       <ResultWatcher />
+      <TurnAlert />
       <main>
         <Routes>
           <Route path="/" element={<Tonight />} />
@@ -38,7 +42,9 @@ function Main() {
           <Route path="/ladder" element={<Ladder />} />
           <Route path="/matches" element={<Matches />} />
           <Route path="/matches/:id" element={<MatchPage />} />
+          <Route path="/nights/:matchId" element={<NightPage />} />
           <Route path="/players/:id" element={<PlayerPage />} />
+          <Route path="/versus/:a?/:b?" element={<VersusPage />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -41,6 +41,10 @@ export function OpenRoom({ lobby, act, isHost }: RoomProps) {
     const result = await attempt(api<{ joined: number }>(`/lobbies/${lobby.id}/fill`, { method: 'POST' }));
     if (result?.joined === 0) useStore.getState().say('Every player in voice is already in a lobby.');
   };
+  const call = async () => {
+    const result = await attempt(api<{ tagged: number }>(`/lobbies/${lobby.id}/call`, { method: 'POST' }));
+    if (result) useStore.getState().say(result.tagged > 0 ? `Asked in Discord, and tagged ${result.tagged} ${result.tagged === 1 ? 'person' : 'people'}.` : 'Asked in Discord. Nobody has tags turned on yet, so nobody got a notification.');
+  };
 
   return (
     <div className="open">
@@ -54,6 +58,7 @@ export function OpenRoom({ lobby, act, isHost }: RoomProps) {
           <div className="actions">
             {!inside && <Button tone="primary" className="btn-big" onClick={() => act({ type: 'join' })}>{missing > 0 ? 'Join' : 'Join as a sub'}</Button>}
             {isHost && <Button tone={inside ? 'primary' : 'plain'} className="btn-big" disabled={missing > 0} onClick={() => act({ type: 'start' })}>{settings.mode === 'captains' ? 'Start the draft' : 'Make the teams'}</Button>}
+            {isHost && missing > 0 && <Button className="btn-big" onClick={call}>Ask for {missing} more</Button>}
             {isHost && voiceWaiting > 0 && <Button className="btn-big" onClick={fill}>Add {voiceWaiting} from voice</Button>}
             {inside && settings.mode === 'captains' && settings.captainMethod === 'volunteer' && (
               <Button className="btn-big" aria-pressed={volunteering} onClick={() => act({ type: 'volunteer', on: !volunteering })}>{volunteering ? "Don't captain" : "I'll captain"}</Button>

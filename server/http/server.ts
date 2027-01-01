@@ -11,6 +11,7 @@ import type { App } from '../app.ts';
 import type { Community, Member } from '../community.ts';
 import { isValidScore, LobbyError } from '../core/lobby.ts';
 import { StatsError } from '../stats/provider.ts';
+import type { Backups } from '../backup.ts';
 import type { Auth } from './auth.ts';
 import type { Media } from './media.ts';
 
@@ -37,6 +38,7 @@ export async function createServer(deps: {
   community: Community;
   auth: Auth;
   media: Media;
+  backups: Backups | null;
   demo: boolean;
   logger: boolean;
 }): Promise<FastifyInstance> {
@@ -124,10 +126,36 @@ export async function createServer(deps: {
       return app.store.ladder(GAME, act.start, act.end);
     });
 
+    api.get<{ Params: { id: string } }>('/acts/:id/awards', async (request) => {
+      const act = app.content.acts().find((a) => a.id === request.params.id);
+      if (!act) throw new HttpError(404, "That act doesn't exist.");
+      return app.actAwards(act);
+    });
+
+    /** The night a match was played in. */
+    api.get<{ Params: { matchId: string } }>('/nights/:matchId', async (request) => {
+      const night = app.night(Number(request.params.matchId) || 0);
+      if (!night) throw new HttpError(404, "That game isn't there any more.");
+      return night;
+    });
+
+    api.get<{ Params: { a: string; b: string } }>('/versus/:a/:b', async (request) => {
+      const versus = app.versus(request.params.a, request.params.b);
+      if (!versus) throw new HttpError(404, 'Pick two different players.');
+      return versus;
+    });
+
+    api.get('/predictions', async (request) => ({ board: app.predictors(), mine: app.points(request.member.id) }));
+
+    api.post<{ Params: { id: string }; Body: { team: number; stake: number } | null }>('/matches/:id/bet', async (request) =>
+      app.bet(Number(request.params.id) || 0, request.member.id, request.body?.team, request.body?.stake),
+    );
+
     api.get<{ Querystring: { before?: string } }>('/matches', async (request) =>
       app.store.matches({ game: GAME, before: Number(request.query.before) || undefined, limit: 20, includeVoid: request.member.admin }),
     );
 
+    api.get<{ Params: { id: string } }>('/matches/:id/bets', async (request) => app.bets(Number(request.params.id)));
     api.get<{ Params: { id: string } }>('/matches/:id', async (request) => {
       const match = app.store.match(Number(request.params.id) || 0);
       if (!match) throw new HttpError(404, "That match doesn't exist.");
@@ -155,6 +183,12 @@ export async function createServer(deps: {
       joined: app.fillFromVoice(request.params.id, actor(request)),
     }));
 
+    api.post<{ Params: { id: string } }>('/lobbies/:id/call', async (request) => {
+      const { lobby, ids, missing } = app.callPlayers(request.params.id, actor(request));
+      await community.callPlayers(lobby, ids, missing);
+      return { tagged: ids.length };
+    });
+
     api.post<{ Params: { id: string }; Body: { split: boolean } }>('/lobbies/:id/voice', async (request) => {
       const lobby = app.lobby(request.params.id);
       if (!request.member.admin && !lobby.members.includes(request.member.id)) throw new HttpError(403, "You're not in this lobby.");
@@ -174,8 +208,9 @@ export async function createServer(deps: {
       return { ok: true };
     });
 
-    api.patch<{ Body: { roles?: Role[]; agent?: string | null; prefer?: string | null; avoid?: string | null } }>('/me', async (request) => {
-      const { roles, agent, prefer, avoid } = request.body ?? {};
+    api.patch<{ Body: { roles?: Role[]; agent?: string | null; prefer?: string | null; avoid?: string | null; pings?: boolean } }>('/me', async (request) => {
+      const { roles, agent, prefer, avoid, pings } = request.body ?? {};
+      if (typeof pings === 'boolean') app.setPings(request.member.id, pings);
       app.setChoices(request.member.id, {
         ...(Array.isArray(roles) ? { roles: ROLES.filter((role) => roles.includes(role)) } : {}),
         ...(agent === undefined ? {} : { agent: app.content.agents.find((a) => a.id === agent)?.id ?? null }),
@@ -211,6 +246,17 @@ export async function createServer(deps: {
       return { ok: true };
     });
 
+    api.post<{ Params: { id: string }; Body: { out: string; in: string } }>('/admin/matches/:id/player', async (request) => {
+      admin(request);
+      app.fixPlayer(Number(request.params.id) || 0, String(request.body?.out), String(request.body?.in));
+      return { ok: true };
+    });
+
+    api.get('/admin/backups', async (request) => {
+      admin(request);
+      return deps.backups?.status() ?? null;
+    });
+
     api.post<{ Params: { id: string }; Body: { seed: number } }>('/admin/players/:id/seed', async (request) => {
       admin(request);
       const seed = Math.round(Number(request.body?.seed));
@@ -229,7 +275,11 @@ export async function createServer(deps: {
     const send = (event: ServerEvent) => {
       if (open && socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
     };
-    const lobbies = () => send({ type: 'lobbies', lobbies: app.activeLobbies(), now: Date.now() });
+    const lobbies = () => {
+      const active = app.activeLobbies();
+      const live = active.filter((lobby) => lobby.matchId !== null);
+      send({ type: 'lobbies', lobbies: active, predictions: Object.fromEntries(live.map((lobby) => [lobby.matchId, { until: app.betsUntil(lobby.matchId!) ?? 0, chance: app.store.match(lobby.matchId!)?.winChance ?? 0.5, bets: app.bets(lobby.matchId!) }])), now: Date.now() });
+    };
     const players = () => send({ type: 'players', players: app.players() });
     const match = (m: { id: number }) => send({ type: 'match', matchId: m.id });
     const voice = () => send({ type: 'voice', members: app.voiceMembers() });
@@ -238,14 +288,14 @@ export async function createServer(deps: {
     const close = () => {
       open = false;
       clearInterval(ping);
-      app.off('lobby', lobbies).off('players', players).off('match', match).off('voice', voice).off('content', content);
+      app.off('lobby', lobbies).off('bets', lobbies).off('players', players).off('match', match).off('voice', voice).off('content', content);
     };
     socket.on('close', close);
     socket.on('error', close);
 
     if (!sameOrigin(request) || !(await auth.user(request))) return socket.close(4401, 'Sign in first');
     if (!open) return;
-    app.on('lobby', lobbies).on('players', players).on('match', match).on('voice', voice).on('content', content);
+    app.on('lobby', lobbies).on('bets', lobbies).on('players', players).on('match', match).on('voice', voice).on('content', content);
     lobbies();
     players();
   });

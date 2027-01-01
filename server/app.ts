@@ -4,18 +4,28 @@
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import type {
+  Act,
+  Award,
+  Bet,
+  LadderRow,
   Lobby,
   LobbyAction,
   LobbySettings,
   MatchSummary,
+  Night,
   PlayerCard,
+  Predictor,
   Profile,
   ProfileMate,
   Role,
   TeamIndex,
+  Versus,
+  VersusSide,
 } from '../shared/types.ts';
+import { BETTING_MS, checkBet, predictors, START_POINTS, toBet } from './core/bets.ts';
 import { seedElo } from './core/elo.ts';
-import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LobbyError, plays, type Context } from './core/lobby.ts';
+import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LOBBY_SIZE, LobbyError, plays, swapPlayer, type Context } from './core/lobby.ts';
+import { awards, nights } from './core/recap.ts';
 import type { Choices, LineStats, Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
 import { parseRiotId, StatsError, tierName, type ExternalMatch, type StatsProvider } from './stats/provider.ts';
@@ -33,6 +43,15 @@ const RANK_REFRESH_MS = 12 * 60 * 60_000;
 /** Looking up someone's agents takes a few requests, so everyone takes turns and the limit is never close. */
 const AGENTS_EVERY_MS = 30_000;
 const AGENTS_RETRY_MS = 10 * 60_000;
+/** How long a lobby can sit there without anyone touching it. People open one in the afternoon for the evening. */
+const QUIET_OPEN_MS = 4 * 60 * 60_000;
+const QUIET_LIVE_MS = 12 * 60 * 60_000;
+/** The host can't tag everyone over and over. */
+const CALL_AGAIN_MS = 5 * 60_000;
+/** A night is over when nobody has played for this long. */
+const NIGHT_OVER_MS = 45 * 60_000;
+/** Older nights than this are old news, for example after the site was off for a while. */
+const NEWS_MS = 8 * 60 * 60_000;
 /** Agents to send along with every card. Profiles have the full list. */
 const CARD_AGENTS = 3;
 
@@ -46,6 +65,11 @@ export type AppEvents = {
   match: [match: MatchSummary, kind: 'finished' | 'scoreboard' | 'edited'];
   voice: [];
   content: [];
+  bets: [matchId: number];
+  /** A night of games is over. */
+  night: [night: Night];
+  /** An act ended, with its final standings. */
+  act: [act: Act, ladder: LadderRow[], awards: Award[]];
 };
 
 export class App extends EventEmitter<AppEvents> {
@@ -59,13 +83,15 @@ export class App extends EventEmitter<AppEvents> {
   private asked = new Map<number, number>();
   private rotation = 0;
   private lastAgents = 0;
+  private called = new Map<string, number>();
 
   constructor(store: Store, stats: StatsProvider, content: GameContent) {
     super();
     this.store = store;
     this.stats = stats;
     this.content = content;
-    for (const lobby of store.activeLobbies()) this.lobbies.set(lobby.id, lobby);
+    // Lobbies from before they kept track of this count as touched just now.
+    for (const lobby of store.activeLobbies()) this.lobbies.set(lobby.id, { ...lobby, touchedAt: lobby.touchedAt ?? Date.now() });
   }
 
   start() {
@@ -74,6 +100,7 @@ export class App extends EventEmitter<AppEvents> {
       setInterval(() => void this.checkMatches(), CHECK_EVERY_MS),
       setInterval(() => void this.refreshOldestRank(), 5 * 60_000),
       setInterval(() => void this.refreshAgents(), AGENTS_EVERY_MS),
+      setInterval(() => this.checkRecaps(), 60_000),
     );
     void this.content.start(() => this.emit('content'));
   }
@@ -150,6 +177,11 @@ export class App extends EventEmitter<AppEvents> {
     this.emit('players');
   }
 
+  setPings(playerId: string, on: boolean) {
+    this.store.setPings(playerId, on);
+    this.emit('players');
+  }
+
   setSeed(playerId: string, seed: number) {
     this.store.setSeed(playerId, GAME, seed);
     this.emit('players');
@@ -218,6 +250,36 @@ export class App extends EventEmitter<AppEvents> {
     };
   }
 
+  /** Two people's record with and against each other. */
+  versus(firstId: string, secondId: string): Versus | null {
+    const cards = this.players();
+    const [a, b] = [firstId, secondId].map((id) => cards.find((card) => card.id === id));
+    if (!a || !b || a === b) return null;
+    const matches = this.store.matches({ game: GAME, playerId: a.id, limit: 10_000 }).filter((match) => match.lines.some((line) => line.playerId === b.id));
+    const lineOf = (match: MatchSummary, id: string) => match.lines.find((line) => line.playerId === id)!;
+    const facing = matches.filter((match) => lineOf(match, a.id).team !== lineOf(match, b.id).team);
+    const together = matches.filter((match) => !facing.includes(match));
+    const side = (id: string): VersusSide => {
+      const lines = facing.map((match) => lineOf(match, id));
+      const rated = lines.filter((line) => line.acs !== null);
+      const sum = (key: 'acs' | 'adr' | 'kills' | 'deaths') => rated.reduce((total, line) => total + line[key]!, 0);
+      const none = rated.length === 0;
+      return {
+        wins: facing.filter((match) => wonBy(match, lineOf(match, id).team)).length,
+        acs: none ? null : sum('acs') / rated.length,
+        adr: none ? null : sum('adr') / rated.length,
+        kd: none ? null : sum('kills') / Math.max(1, sum('deaths')),
+        mvps: facing.filter((match) => match.mvp === id).length,
+      };
+    };
+    return {
+      players: [a, b],
+      against: [side(a.id), side(b.id)],
+      together: { games: together.length, wins: together.filter((match) => wonBy(match, lineOf(match, a.id).team)).length },
+      matches: matches.slice(0, 30),
+    };
+  }
+
   // ---- Lobbies ------------------------------------------------------------
 
   activeLobbies(): Lobby[] {
@@ -256,6 +318,12 @@ export class App extends EventEmitter<AppEvents> {
       const other = this.lobbyOf(actor.id);
       if (other && other.id !== id) throw new LobbyError("You're already in another lobby. Leave it first.");
     }
+    if (action.type === 'swap') {
+      const player = this.store.player(action.in);
+      if (!player) throw new LobbyError("That player doesn't exist.");
+      const other = this.lobbyOf(action.in);
+      if (other && other.id !== id) throw new LobbyError(`${player.name} is in another lobby.`);
+    }
     return this.commit(applyAction(lobby, action, this.context(actor)), lobby);
   }
 
@@ -267,6 +335,28 @@ export class App extends EventEmitter<AppEvents> {
     const joining = this.players().filter((card) => card.inVoice && plays(card) && !this.lobbyOf(card.id)).map((card) => card.id);
     if (joining.length > 0) this.commit({ ...lobby, members: [...lobby.members, ...joining] }, lobby);
     return joining.length;
+  }
+
+  /** Free people who want to be tagged when a lobby needs them. */
+  wantPings(): string[] {
+    return this.players().filter((card) => card.pings && !this.lobbyOf(card.id)).map((card) => card.id);
+  }
+
+  /** The host asks for more players. Throws if they just did. */
+  callPlayers(id: string, actor: Actor): { lobby: Lobby; ids: string[]; missing: number } {
+    const lobby = this.lobby(id);
+    if (actor.id !== lobby.hostId && !actor.admin) throw new LobbyError('Only the host can do that.');
+    const missing = LOBBY_SIZE - lobby.members.length;
+    if (lobby.status !== 'open' || missing <= 0) throw new LobbyError("You've already got ten.");
+    const wait = (this.called.get(id) ?? 0) + CALL_AGAIN_MS - Date.now();
+    if (wait > 0) throw new LobbyError(`People just got tagged. You can ask again in ${Math.ceil(wait / 60_000)} min.`);
+    this.markCalled(id);
+    return { lobby, ids: this.wantPings(), missing };
+  }
+
+  /** Opening a lobby tags people too, so the host shouldn't do it again right after. */
+  markCalled(id: string) {
+    this.called.set(id, Date.now());
   }
 
   private context(actor: Actor): Context {
@@ -287,6 +377,7 @@ export class App extends EventEmitter<AppEvents> {
   /** Saves the new state and does whatever has to happen because of it. */
   private commit(next: Lobby, previous: Lobby | null): Lobby {
     if (next === previous) return next;
+    next = { ...next, touchedAt: Date.now() };
     let finished: MatchSummary | null = null;
 
     // A map just got its score. This comes first, so the next map starts from the new Elo.
@@ -300,11 +391,16 @@ export class App extends EventEmitter<AppEvents> {
       const at = currentMap(next);
       next = { ...next, matchId, maps: next.maps.map((map, i) => (i === at ? { ...map, matchId } : map)) };
     }
+    // Someone came in for someone else during the game.
+    if (next.status === 'live' && previous?.matchId && next.matchId === previous.matchId && next.teams !== previous.teams) this.store.reseat(next.matchId, next);
     // Restarted or cancelled mid-game: that game never happened. Finished maps still count.
     if (previous?.matchId && next.status !== 'live' && next.status !== 'finished') this.store.dropLiveMatch(previous.matchId);
 
     if (isActive(next)) this.lobbies.set(next.id, next);
-    else this.lobbies.delete(next.id);
+    else {
+      this.lobbies.delete(next.id);
+      this.called.delete(next.id);
+    }
     this.store.saveLobby(next, isActive(next));
 
     this.emit('lobby', next, previous);
@@ -318,6 +414,7 @@ export class App extends EventEmitter<AppEvents> {
   private tick() {
     const now = Date.now();
     for (const lobby of this.activeLobbies()) {
+      if (this.closeIfQuiet(lobby, now)) continue;
       if (lobby.deadline === null || now < lobby.deadline) continue;
       try {
         this.commit(applyTimeout(lobby, this.context({ id: '', admin: false })), lobby);
@@ -325,6 +422,93 @@ export class App extends EventEmitter<AppEvents> {
         console.error(`Lobby ${lobby.id} could not move on:`, error);
       }
     }
+  }
+
+  /** Nobody can start a new lobby while they're stuck in an old one. */
+  private closeIfQuiet(lobby: Lobby, now: number): boolean {
+    const limit = lobby.status === 'open' ? QUIET_OPEN_MS : lobby.status === 'live' ? QUIET_LIVE_MS : Infinity;
+    if (now - lobby.touchedAt < limit) return false;
+    // A score nobody argued with all night is good enough.
+    if (lobby.status === 'live' && lobby.report) this.commit(finishMap(lobby, lobby.report.score), lobby);
+    else this.commit({ ...lobby, status: 'cancelled', deadline: null, quiet: true }, lobby);
+    return true;
+  }
+
+  // ---- Predictions --------------------------------------------------------
+
+  /** When predictions for a live game close. Null for any other game. */
+  betsUntil(matchId: number): number | null {
+    const match = this.store.match(matchId);
+    return match?.status === 'live' ? match.startedAt + BETTING_MS : null;
+  }
+
+  bets(matchId: number): Bet[] {
+    return this.store.bets(GAME, matchId).map(toBet);
+  }
+
+  predictors(): Predictor[] {
+    return predictors(this.store.bets(GAME));
+  }
+
+  /** What someone has, and how much of it isn't on a game yet. */
+  points(playerId: string): { points: number; free: number } {
+    const person = this.predictors().find((p) => p.playerId === playerId);
+    return person ? { points: person.points, free: person.points - person.riding } : { points: START_POINTS, free: START_POINTS };
+  }
+
+  /** Returns the match if this person can still predict it. */
+  canBet(matchId: number, playerId: string): MatchSummary {
+    const match = this.store.match(matchId);
+    if (match?.status !== 'live' || Date.now() > match.startedAt + BETTING_MS) throw new LobbyError('Predictions for this game are closed.');
+    if (match.lines.some((line) => line.playerId === playerId)) throw new LobbyError("You're playing in this one, so you can't predict it.");
+    return match;
+  }
+
+  bet(matchId: number, playerId: string, team: unknown, stake: unknown): Bet {
+    const match = this.canBet(matchId, playerId);
+    const before = this.bets(matchId).find((bet) => bet.playerId === playerId);
+    const bet = { team, stake };
+    checkBet(bet, this.points(playerId).free + (before?.stake ?? 0));
+    const chance = bet.team === 0 ? match.winChance : 1 - match.winChance;
+    this.store.placeBet(matchId, playerId, bet.team, bet.stake, chance, Date.now());
+    this.emit('bets', matchId);
+    return this.bets(matchId).find((placed) => placed.playerId === playerId)!;
+  }
+
+  // ---- Recaps -------------------------------------------------------------
+
+  /** The night a match was played in. */
+  night(matchId: number): Night | null {
+    const games = nights(this.store.timeline(GAME)).find((night) => night.some((game) => game.id === matchId));
+    if (!games) return null;
+    const matches = this.store.finished(GAME, games[0]!.endedAt, games.at(-1)!.endedAt + 1);
+    return { matches, awards: awards(matches, 'night') };
+  }
+
+  actAwards(act: Act): Award[] {
+    return awards(this.store.finished(GAME, act.start, act.end), 'act');
+  }
+
+  /** Looks whether a night or an act just ended, and tells everyone once. */
+  checkRecaps(now = Date.now()) {
+    const busy = this.activeLobbies().some((lobby) => lobby.status !== 'open' || now - lobby.touchedAt < NIGHT_OVER_MS);
+    if (busy) return;
+
+    const last = nights(this.store.timeline(GAME)).at(-1);
+    const end = last?.at(-1);
+    if (last && end && last.length > 1 && now - end.endedAt > NIGHT_OVER_MS && now - end.endedAt < NEWS_MS && this.store.setting('recapNight') !== end.id) {
+      this.store.setSetting('recapNight', end.id);
+      this.emit('night', this.night(end.id)!);
+    }
+
+    const ended = this.content.acts()[1];
+    if (!ended) return;
+    const done = this.store.setting<string>('recapAct');
+    if (done === ended.id) return;
+    this.store.setSetting('recapAct', ended.id);
+    const ladder = this.store.ladder(GAME, ended.start, ended.end);
+    // The first time there's nothing to compare with, so it could be weeks old.
+    if (done !== null && ladder.length > 0) this.emit('act', ended, ladder, this.actAwards(ended));
   }
 
   // ---- Matches ------------------------------------------------------------
@@ -348,6 +532,18 @@ export class App extends EventEmitter<AppEvents> {
     if (this.store.match(matchId)?.status !== 'done') throw new LobbyError('Only finished matches can be corrected.');
     this.needSeriesOver(matchId);
     this.store.finishMatch(matchId, score, Date.now());
+    this.emit('players');
+    this.emit('match', this.store.match(matchId)!, 'edited');
+  }
+
+  /** An admin says who really played. */
+  fixPlayer(matchId: number, out: string, incoming: string) {
+    const match = this.store.match(matchId);
+    if (match?.status !== 'done') throw new LobbyError('Only finished matches can be corrected.');
+    if (!match.lines.some((line) => line.playerId === out)) throw new LobbyError("They weren't in this match.");
+    if (match.lines.some((line) => line.playerId === incoming)) throw new LobbyError('They already have a spot in this match.');
+    if (!this.store.player(incoming)) throw new LobbyError("That player doesn't exist.");
+    this.store.swapLine(matchId, out, incoming);
     this.emit('players');
     this.emit('match', this.store.match(matchId)!, 'edited');
   }
@@ -393,9 +589,15 @@ export class App extends EventEmitter<AppEvents> {
       // Someone may have entered the score, or restarted the lobby, while we waited.
       const current = this.store.match(match.id);
       if (!current) return false;
-      this.store.attachScoreboard(match.id, { id: external.id, map: external.map }, result.stats);
+      let lobby = this.activeLobbies().find((l) => l.matchId === match.id);
+      for (const { out, in: incoming } of result.standIns) {
+        // In the lobby too, so they're on the team for the next map.
+        const other = this.lobbyOf(incoming);
+        if (lobby && (!other || other.id === lobby.id)) lobby = this.commit(swapPlayer(lobby, out, incoming, this.context({ id: '', admin: true })), lobby);
+        else this.store.swapLine(match.id, out, incoming);
+      }
+      this.store.attachScoreboard(match.id, { id: external.id, map: external.map }, result.stats, result.playedAs);
 
-      const lobby = this.activeLobbies().find((l) => l.matchId === match.id);
       if (lobby && current.status === 'live') {
         this.commit(finishMap(lobby, result.score), lobby);
       } else {
@@ -468,7 +670,14 @@ export function lineUp(
   match: MatchSummary,
   external: ExternalMatch,
   puuids: Map<string, string>,
-): { score: [number, number]; stats: Map<string, LineStats> } | null {
+): {
+  score: [number, number];
+  stats: Map<string, LineStats>;
+  /** People we know who played in someone else's spot. */
+  standIns: { out: string; in: string }[];
+  /** Spots filled by an account nobody has linked: their own other account, or someone new. */
+  playedAs: Map<string, string>;
+} | null {
   // Started before the teams were locked: that's an earlier game with the same people.
   // Map 2 can begin before map 1's result gets here, so a series counts from its first map.
   if (external.startedAt < (match.series?.startedAt ?? match.startedAt) - 5 * 60_000) return null;
@@ -495,15 +704,33 @@ export function lineUp(
     claimed.add(player.puuid);
     stats.set(line.playerId, toStats(player));
   }
-  // One person without a linked account on a team can only be the one name left over.
+  const owners = new Map([...puuids].map(([id, puuid]) => [puuid, id]));
+  const standIns: { out: string; in: string }[] = [];
+  const playedAs = new Map<string, string>();
   for (const team of [0, 1] as const) {
     const side = (team === 0) === firstIsRed ? 'Red' : 'Blue';
-    const missing = match.lines.filter((line) => line.team === team && !stats.has(line.playerId));
-    const unknown = external.players.filter((player) => player.side === side && !claimed.has(player.puuid));
-    if (missing.length === 1 && unknown.length === 1) stats.set(missing[0]!.playerId, toStats(unknown[0]!));
+    // People whose account should have been there come first: someone took their spot.
+    const missing = match.lines
+      .filter((line) => line.team === team && !stats.has(line.playerId))
+      .sort((a, b) => Number(puuids.has(b.playerId)) - Number(puuids.has(a.playerId)));
+    const extra = external.players.filter((player) => player.side === side && !claimed.has(player.puuid));
+    for (const player of extra.filter((p) => owners.has(p.puuid))) {
+      const out = missing.shift();
+      if (!out) break;
+      const incoming = owners.get(player.puuid)!;
+      standIns.push({ out: out.playerId, in: incoming });
+      stats.set(incoming, toStats(player));
+    }
+    // With one spot and one name left over, they can only belong together.
+    const unknown = extra.filter((player) => !owners.has(player.puuid));
+    if (missing.length === 1 && unknown.length === 1) {
+      const [line, player] = [missing[0]!, unknown[0]!];
+      stats.set(line.playerId, toStats(player));
+      if (puuids.has(line.playerId)) playedAs.set(line.playerId, player.handle);
+    }
   }
   const score: [number, number] = firstIsRed ? [external.score.Red, external.score.Blue] : [external.score.Blue, external.score.Red];
-  return { score, stats };
+  return { score, stats, standIns, playedAs };
 }
 
 function toStats(player: ExternalMatch['players'][number]): LineStats {

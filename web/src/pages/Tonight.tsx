@@ -21,6 +21,7 @@ function Idle({ lobbies }: { lobbies: Lobby[] }) {
   useTitle('Tonight');
   const boot = useBoot();
   const players = useStore((s) => s.players);
+  const pings = players.get(boot.me.id)?.pings;
   const change = useStore((s) => s.match?.seq);
   const [mode, setMode] = useState<Mode>('captains');
   const [bestOf, setBestOf] = useState<(typeof FORMATS)[number]['value']>('1');
@@ -54,6 +55,7 @@ function Idle({ lobbies }: { lobbies: Lobby[] }) {
             <Segmented label="How many maps" options={[...FORMATS]} value={bestOf} onChange={setBestOf} />
             <Button tone="primary" className="btn-big" onClick={() => attempt(api('/lobbies', { body: { mode, bestOf: Number(bestOf) } }))}>Open a lobby</Button>
           </div>
+          {pings === false && <button type="button" className="text-button" onClick={() => attempt(api('/me', { method: 'PATCH', body: { pings: true } }))}>Tag me in Discord when a lobby opens</button>}
         </div>
       </section>
 

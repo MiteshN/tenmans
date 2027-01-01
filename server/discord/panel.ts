@@ -2,7 +2,8 @@
 // Pure, so it can be tested without a Discord connection.
 
 import { ButtonStyle, ComponentType, type APIActionRowComponent, type APIComponentInMessageActionRow, type APIEmbed } from 'discord.js';
-import type { BestOf, LadderRow, Lobby, MatchSummary, PlayerCard, TeamIndex } from '../../shared/types.ts';
+import type { Act, Award, Bet, BestOf, LadderRow, Lobby, MatchSummary, Night, PlayerCard, Predictor, TeamIndex, Versus } from '../../shared/types.ts';
+import { payout, STAKES, START_POINTS } from '../core/bets.ts';
 import { average, winChance } from '../core/elo.ts';
 import { currentMap, LOBBY_SIZE, mapStep, remainingMaps, seriesScore, starters, turnOf, undrafted, winsNeeded } from '../core/lobby.ts';
 
@@ -56,8 +57,31 @@ export function riotIdProblem(problem: string): Omit<Message, 'embeds'> & { cont
   return { content: problem, components: [row(linkButton('Try again'))] };
 }
 
-/** `canLink` is off when there's no stats key, because then nobody can link. */
-export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | undefined, siteUrl: string, canLink = true): Message {
+type FindCard = (id: string) => PlayerCard | undefined;
+/** What only the person who pressed the button sees. */
+type Whisper = { content: string; components: Message['components'] };
+
+const points = (n: number) => n.toLocaleString('en-US');
+const teamName = (lobby: Lobby, team: TeamIndex, card: FindCard) => `Team ${card(lobby.captains?.[team] ?? '')?.name ?? team + 1}`;
+/** Long lists would make Discord refuse the whole message. */
+const listed = (items: string[], most = 12) => items.slice(0, most).join(', ') + (items.length > most ? ` and ${items.length - most} more` : '');
+
+/** The chance that each team wins, from everyone's Elo right now. */
+function odds(lobby: Lobby, card: FindCard): [number, number] {
+  const mean = (team: TeamIndex) => average(lobby.teams[team].map((id) => card(id)?.elo ?? 1000));
+  const first = winChance(mean(0), mean(1));
+  return [first, 1 - first];
+}
+
+export type PanelExtras = {
+  /** Off when there's no stats key, because then nobody can link. */
+  canLink?: boolean;
+  bets?: Bet[];
+  /** When predictions for the live game close. Null once they have. */
+  betsUntil?: number | null;
+};
+
+export function lobbyMessage(lobby: Lobby, card: FindCard, siteUrl: string, { canLink = true, bets = [], betsUntil = null }: PanelExtras = {}): Message {
   const button = (label: string, action: string, style: 1 | 2 | 3 | 4 = ButtonStyle.Secondary, arg = '', disabled = false): Button => ({
     type: ComponentType.Button,
     style,
@@ -66,13 +90,14 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
     disabled,
   });
   const site: Button = { type: ComponentType.Button, style: ButtonStyle.Link, label: 'Open the room', url: `${siteUrl}/lobby/${lobby.id}` };
+  const host = button('Host tools', 'host');
   const elo = (id: string) => card(id)?.elo ?? 1000;
   const mention = (id: string) => mentionOf(id, card(id)?.name);
   const entry = (id: string) => `${mention(id)} \`${elo(id)}\``;
   const teamField = (team: TeamIndex) => {
     const ids = lobby.teams[team];
     return {
-      name: `${TEAM_MARKS[team]} Team ${card(lobby.captains?.[team] ?? '')?.name ?? team + 1}`,
+      name: `${TEAM_MARKS[team]} ${teamName(lobby, team, card)}`,
       value: ids.map((id) => (lobby.captains?.[team] === id ? `**${entry(id)}** (c)` : entry(id))).join('\n') || 'Nobody yet',
       inline: true,
     };
@@ -122,6 +147,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
             button('Cancel', 'cancel', ButtonStyle.Danger),
             site,
           ),
+          row(...(left > 0 ? [button(`Ask for ${left} more`, 'call')] : []), button('Tag me for lobbies', 'pings')),
         ],
       };
     }
@@ -144,7 +170,8 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
           },
         ],
         components: [
-          row(...lobby.options.map((_, i) => button(`Option ${i + 1}`, 'vote', ButtonStyle.Primary, String(i))), button('Lock it in', 'lock'), site),
+          row(...lobby.options.map((_, i) => button(`Option ${i + 1}`, 'vote', ButtonStyle.Primary, String(i))), button('Lock it in', 'lock')),
+          row(site, host),
         ],
       };
 
@@ -174,7 +201,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
               return { label: player?.name ?? id, value: id, description: facts.slice(0, 100) };
             }),
           }),
-          row(site),
+          row(site, host),
         ],
       };
     }
@@ -191,7 +218,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
             fields: [teamField(0), teamField(1), ...mapField, ...(out ? [{ name: 'Banned', value: out }] : [])],
           },
         ],
-        components: [...rows(remainingMaps(lobby).map((map) => button(map, picking ? 'pickmap' : 'ban', picking ? ButtonStyle.Success : ButtonStyle.Secondary, map))), row(site)],
+        components: [...rows(remainingMaps(lobby).map((map) => button(map, picking ? 'pickmap' : 'ban', picking ? ButtonStyle.Success : ButtonStyle.Secondary, map))), row(site, host)],
       };
     }
 
@@ -199,7 +226,7 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
       return {
         embeds: [{ title: lobby.map!, color, description: `${captain} picks a side. Time runs out ${ends}.`, fields: [teamField(0), teamField(1), ...mapField] }],
         components: [
-          row(button('Attack', 'side', ButtonStyle.Primary, 'attack'), button('Defense', 'side', ButtonStyle.Primary, 'defense'), site),
+          row(button('Attack', 'side', ButtonStyle.Primary, 'attack'), button('Defense', 'side', ButtonStyle.Primary, 'defense'), site, host),
         ],
       };
 
@@ -210,15 +237,23 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
       const lines = [`${TEAM_MARKS[attackers]} attacks first. Win chance ${chance}% to ${100 - chance}%.`];
       if (lobby.report) {
         const [a, b] = lobby.report.score;
-        lines.push(`\n${mention(lobby.report.by)} reported **${TEAM_MARKS[0]} ${a} : ${b} ${TEAM_MARKS[1]}**. Someone on the other team has to confirm it.`);
+        lines.push(`${mention(lobby.report.by)} reported **${TEAM_MARKS[0]} ${a} : ${b} ${TEAM_MARKS[1]}**. Someone on the other team has to confirm it.`);
       }
+      if (betsUntil) lines.push(`Not playing? Predict the winner below. Closes <t:${Math.ceil(betsUntil / 1000)}:R>.`);
+      const backers = ([0, 1] as const)
+        .filter((team) => bets.some((bet) => bet.team === team))
+        .map((team) => `${TEAM_MARKS[team]} ${listed(bets.filter((bet) => bet.team === team).map((bet) => `${mention(bet.playerId)} ${points(bet.stake)}`))}`);
+      const betField = backers.length > 0 ? [{ name: 'Predictions', value: backers.join('\n') }] : [];
+      const chances = odds(lobby, card);
+      const predict = (team: TeamIndex) => button(`${teamName(lobby, team, card)} wins, pays ${(1 / chances[team]).toFixed(1)}×`.slice(0, 80), 'bet', ButtonStyle.Secondary, `${team}:${lobby.matchId}`);
       return {
-        embeds: [{ title, color: NEUTRAL, description: lines.join('\n'), fields: [teamField(0), teamField(1), ...mapField] }],
+        embeds: [{ title, color: NEUTRAL, description: lines.join('\n\n'), fields: [teamField(0), teamField(1), ...mapField, ...betField] }],
         components: [
           lobby.report
             ? row(button('Confirm score', 'confirm', ButtonStyle.Success), button("That's wrong", 'reject', ButtonStyle.Danger))
             : row(button('Report score', 'report', ButtonStyle.Primary), button('Find the result', 'check')),
-          row(button('Split voice', 'split'), button('Everyone back', 'merge'), site),
+          ...(betsUntil ? [row(predict(0), predict(1))] : []),
+          row(button('Split voice', 'split'), button('Everyone back', 'merge'), site, host),
         ],
       };
     }
@@ -226,9 +261,61 @@ export function lobbyMessage(lobby: Lobby, card: (id: string) => PlayerCard | un
     case 'finished':
       return { embeds: [{ title: 'Lobby finished', color: NEUTRAL, description: 'The result is below.' }], components: [] };
     case 'cancelled':
-      return { embeds: [{ title: 'Lobby cancelled', color: NEUTRAL }], components: [] };
+      return { embeds: [lobby.quiet ? { title: 'Lobby closed', color: NEUTRAL, description: 'Nothing happened in it for hours. Open a new one with `/tenmans`.' } : { title: 'Lobby cancelled', color: NEUTRAL }], components: [] };
   }
 }
+
+// ---- Messages only one person sees ----------------------------------------
+
+export function hostMenu(lobby: Lobby): Whisper {
+  const button = (label: string, action: string, style: 1 | 2 | 4 = ButtonStyle.Secondary): Button => ({ type: ComponentType.Button, style, label, custom_id: customId(lobby.id, action) });
+  const playing = lobby.status === 'live';
+  return {
+    content: `**Host tools**\nSwap a player if someone has to go. Back to the lobby keeps everyone in but starts over${playing ? ", and the game being played won't count" : ''}.`,
+    components: [row(button('Swap a player', 'swap', ButtonStyle.Primary), button('Back to the lobby', 'hostreset'), button('Cancel the lobby', 'hostcancel', ButtonStyle.Danger))],
+  };
+}
+
+const playerOption = (player: PlayerCard, note: string) => ({
+  label: player.name.slice(0, 100), value: player.id, description: [note, `${player.elo} Elo`, player.riot?.tierName, player.position].filter(Boolean).join(' · ').slice(0, 100),
+});
+
+export function whoLeaves(lobby: Lobby, card: FindCard): Whisper {
+  const options = starters(lobby).map(card).filter((player) => player !== undefined).map((player) => {
+    const team = lobby.teams.findIndex((ids) => ids.includes(player.id));
+    return playerOption(player, team < 0 ? '' : teamName(lobby, team as TeamIndex, card));
+  });
+  return { content: "Who's leaving?", components: [row({ type: ComponentType.StringSelect, custom_id: customId(lobby.id, 'swapout'), placeholder: 'Pick a player', options })] };
+}
+
+/** `coming` is everyone who could come in, likeliest first. Discord shows at most 25. */
+export function whoComesIn(lobby: Lobby, out: PlayerCard, coming: PlayerCard[]): Whisper {
+  if (coming.length === 0) return { content: `There's nobody to take ${out.name}'s place. They have to join voice or use \`/link\` first.`, components: [] };
+  const options = coming.slice(0, 25).map((player) => playerOption(player, lobby.members.includes(player.id) ? 'Sub' : player.inVoice ? 'In voice' : ''));
+  return {
+    content: `Who takes ${out.name}'s place?`,
+    components: [row({ type: ComponentType.StringSelect, custom_id: customId(lobby.id, 'swapin', out.id), placeholder: 'Pick a player', options })],
+  };
+}
+
+/** Choosing how much to put on a team. `free` includes what's already on this game. */
+export function stakeMenu(lobby: Lobby, team: TeamIndex, matchId: number, free: number, before: Bet | undefined, card: FindCard): Whisper {
+  const chance = odds(lobby, card)[team];
+  const button = (label: string, stake: number | 'all', disabled: boolean): Button => ({
+    type: ComponentType.Button, style: ButtonStyle.Secondary, label, custom_id: customId(lobby.id, 'stake', `${team}:${matchId}:${stake}`), disabled,
+  });
+  const current = before ? `You have ${points(before.stake)} on ${teamName(lobby, before.team, card)}. This replaces it.\n` : '';
+  return {
+    content: `${current}You have **${points(free)} points**. How many on **${teamName(lobby, team, card)}**? 100 would get you ${points(payout(100, chance))} back if they win.`,
+    components: [row(...STAKES.map((stake) => button(points(stake), stake, stake > free)), button(`All ${points(free)}`, 'all', free === 0))],
+  };
+}
+
+export function betPlaced(lobby: Lobby, bet: Bet, card: FindCard): Whisper {
+  return { content: `**${points(bet.stake)}** on **${teamName(lobby, bet.team, card)}**. You get ${points(bet.pays)} back if they win. You can change it until predictions close.`, components: [] };
+}
+
+// ---- Results and recaps ----------------------------------------------------
 
 /** How the series stands after this map, or nothing for a single game. */
 function seriesNews({ series, teamNames }: MatchSummary): string | null {
@@ -241,8 +328,11 @@ function seriesNews({ series, teamNames }: MatchSummary): string | null {
 }
 
 /** `playing` means more maps of the series are still to come. */
-export function resultMessage(match: MatchSummary, siteUrl: string, playing = false): Message {
-  const news = seriesNews(match);
+export function resultMessage(match: MatchSummary, siteUrl: string, playing = false, bets: Bet[] = [], card: FindCard = () => undefined): Message {
+  const strangers = match.lines
+    .filter((line) => line.playedAs)
+    .map((line) => `${mentionOf(line.playerId, line.name)}'s linked account wasn't in this game, but **${line.playedAs}** was. If that was someone else, an admin can fix it on the match page.`);
+  const news = [seriesNews(match), ...strangers].filter(Boolean).join('\n');
   const [a, b] = match.score!;
   const winner: TeamIndex = a > b ? 0 : 1;
   const field = (team: TeamIndex) => ({
@@ -251,20 +341,23 @@ export function resultMessage(match: MatchSummary, siteUrl: string, playing = fa
       .filter((line) => line.team === team)
       .map((line) => {
         const kda = line.kills === null ? '' : ` ${line.kills}/${line.deaths}/${line.assists}`;
-        return `${mentionOf(line.playerId, line.name)}${kda} **${signed(line.eloDelta)}**`;
+        return `${mentionOf(line.playerId, line.name)}${kda} **${signed(line.eloDelta)}**${line.playerId === match.mvp ? ' `MVP`' : ''}`;
       })
       .join('\n'),
     inline: true,
   });
-  const best = match.hasScoreboard ? [...match.lines].sort((x, y) => (y.acs ?? 0) - (x.acs ?? 0))[0] : undefined;
+  const best = match.lines.find((line) => line.playerId === match.mvp);
+  const callers = (right: boolean) =>
+    listed(bets.filter((bet) => (bet.team === winner) === right).map((bet) => `${mentionOf(bet.playerId, card(bet.playerId)?.name)} **${signed(right ? bet.pays - bet.stake : -bet.stake)}**`));
+  const called = [callers(true) && `Right: ${callers(true)}`, callers(false) && `Wrong: ${callers(false)}`].filter(Boolean).join('\n');
   return {
     embeds: [
       {
         title: `Team ${match.teamNames[winner]} wins ${Math.max(a, b)}-${Math.min(a, b)}${match.map ? ` on ${match.map}` : ''}`,
         color: TEAM_COLORS[winner],
         ...(news ? { description: news } : {}),
-        fields: [field(0), field(1)],
-        ...(best ? { footer: { text: `Top of the board: ${best.name}, ${Math.round(best.acs!)} ACS` } } : {}),
+        fields: [field(0), field(1), ...(called ? [{ name: 'Predictions', value: called }] : [])],
+        ...(best ? { footer: { text: `MVP: ${best.name}, ${Math.round(best.acs!)} ACS` } } : {}),
       },
     ],
     components: [
@@ -286,10 +379,66 @@ export function ladderMessage(title: string, rowsIn: LadderRow[], byGain: boolea
   };
 }
 
+const linkTo = (label: string, url: string): Message['components'] => [row({ type: ComponentType.Button, style: ButtonStyle.Link, label, url })];
+
+const awardFields = (awards: Award[], card: FindCard) =>
+  awards.map(({ title, playerId, value, note }) => ({
+    name: title, value: `${playerId ? `${mentionOf(playerId, card(playerId)?.name)}\n` : ''}**${value}**\n${note}`, inline: true,
+  }));
+
+export function nightMessage({ matches, awards }: Night, card: FindCard, siteUrl: string): Message {
+  return {
+    embeds: [{ title: `Night recap: ${matches.length} games`, color: NEUTRAL, fields: awardFields(awards, card) }],
+    components: linkTo('See the whole night', `${siteUrl}/nights/${matches[0]!.id}`),
+  };
+}
+
+export function actMessage(act: Act, ladder: LadderRow[], awards: Award[], card: FindCard, siteUrl: string): Message {
+  const top = [...ladder].sort((a, b) => b.gained - a.gained).slice(0, 3);
+  const podium = top.map((r, i) => `\`${i + 1}\` ${mentionOf(r.playerId, card(r.playerId)?.name)} **${signed(r.gained)}** ${r.wins}W ${r.losses}L`);
+  return {
+    embeds: [{ title: `${act.name} is over`, color: NEUTRAL, description: podium.join('\n'), fields: awardFields(awards, card), footer: { text: 'The new act starts from zero. Your Elo stays.' } }],
+    components: linkTo('Final ladder', `${siteUrl}/ladder?act=${act.id}`),
+  };
+}
+
+export function predictorsMessage(board: Predictor[], mine: { points: number; free: number }, card: FindCard, siteUrl: string): Message {
+  const lines = board.slice(0, 10).map((p, i) => `\`${String(i + 1).padStart(2)}\` ${mentionOf(p.playerId, card(p.playerId)?.name)} **${points(p.points)}** ${p.right} right, ${p.wrong} wrong`);
+  return {
+    embeds: [
+      {
+        title: 'Predictions', color: NEUTRAL,
+        description: lines.join('\n') || `Nobody has predicted a game yet. Everyone starts with ${points(START_POINTS)} made-up points.`,
+        footer: { text: `You have ${points(mine.points)} points` },
+      },
+    ],
+    components: linkTo('All predictions', `${siteUrl}/ladder?board=predictions`),
+  };
+}
+
+export function versusMessage({ players: [a, b], against, together, matches }: Versus, siteUrl: string): Message {
+  const [x, y] = against;
+  const played = x.wins + y.wins;
+  const stats = (side: Versus['against'][number]) => (side.acs === null ? 'No scoreboards yet' : `${Math.round(side.acs)} ACS\n${side.kd!.toFixed(2)} K/D`);
+  const lines = [
+    played === 0 ? "They haven't played against each other yet." : x.wins === y.wins ? `All square after ${played} games against each other.` : `**${(x.wins > y.wins ? a : b).name}** is ahead after ${played} ${played === 1 ? 'game' : 'games'} against each other.`,
+    together.games > 0 ? `On the same team: ${together.wins}W ${together.games - together.wins}L.` : '',
+  ];
+  return {
+    embeds: [
+      {
+        title: `${a.name} ${x.wins}–${y.wins} ${b.name}`, color: NEUTRAL, description: lines.filter(Boolean).join('\n'),
+        ...(played > 0 ? { fields: [{ name: a.name, value: stats(x), inline: true }, { name: b.name, value: stats(y), inline: true }] } : {}),
+      },
+    ],
+    components: linkTo(matches.length > 0 ? 'See the games' : 'Open on the website', `${siteUrl}/versus/${a.id}/${b.id}`),
+  };
+}
+
 export function rankMessage(player: PlayerCard, place: number | null, siteUrl: string): Message {
   const facts = [
     place ? `#${place} on the ladder` : 'No 10-mans yet',
-    `${player.wins}W ${player.losses}L`,
+    `${player.wins}W ${player.losses}L${player.mvps > 0 ? `, ${player.mvps} ${player.mvps === 1 ? 'MVP' : 'MVPs'}` : ''}`,
     player.riot ? `${player.riot.handle}, ${player.riot.tierName}` : 'No Riot ID linked',
   ];
   return {

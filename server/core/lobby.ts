@@ -41,6 +41,7 @@ export function createLobby(id: string, game: GameId, hostId: string, settings: 
     status: 'open',
     hostId,
     createdAt: now,
+    touchedAt: now,
     settings: cleanSettings({ ...DEFAULT_SETTINGS, ...settings }),
     members: [hostId],
     volunteers: [],
@@ -278,6 +279,13 @@ export function applyAction(lobby: Lobby, action: LobbyAction, ctx: Context): Lo
       return finishMap(lobby, lobby.report.score);
     }
 
+    case 'swap':
+      needHost();
+      need(lobby.status !== 'open', "The lobby hasn't started yet, so they can just leave and join.");
+      need(starters(lobby).includes(action.out), "They're not one of the ten players.");
+      need(!starters(lobby).includes(action.in), "They're already playing.");
+      return swapPlayer(lobby, action.out, action.in, ctx);
+
     case 'reset':
       needHost();
       need(lobby.status !== 'open', "The lobby hasn't started yet.");
@@ -307,6 +315,36 @@ export function applyTimeout(lobby: Lobby, ctx: Context): Lobby {
     default:
       return { ...lobby, deadline: null };
   }
+}
+
+/** Puts someone in another player's exact place: same team, same spot, and captain if they were. */
+export function swapPlayer(lobby: Lobby, out: string, incoming: string, ctx: Context): Lobby {
+  const swap = (id: string) => (id === out ? incoming : id);
+  const members = lobby.members.filter((id) => id !== incoming).map(swap);
+  const next: Lobby = {
+    ...lobby,
+    members,
+    hostId: lobby.hostId === out ? members.find((id) => id !== incoming)! : lobby.hostId,
+    volunteers: lobby.volunteers.filter((id) => id !== out),
+    teams: [lobby.teams[0].map(swap), lobby.teams[1].map(swap)],
+    captains: lobby.captains && [swap(lobby.captains[0]), swap(lobby.captains[1])],
+    picks: lobby.picks.map((entry) => ({ ...entry, playerId: swap(entry.playerId) })),
+    report: lobby.report?.by === out ? null : lobby.report,
+  };
+  // Different people, so different fair splits.
+  if (lobby.status === 'voting') return startVote(next, ctx);
+  // Whoever came in gets a full turn.
+  return lobby.deadline === null ? next : { ...next, deadline: deadline(next, ctx) };
+}
+
+/** Who could come in, likeliest first: subs, people in voice, then everyone else who plays. `busy` are in a lobby already. */
+export function standIns<T extends Pick<PlayerCard, 'id' | 'inVoice' | 'riot' | 'games'>>(lobby: Pick<Lobby, 'members'>, cards: T[], busy: Set<string>): T[] {
+  const playing = new Set(lobby.members.slice(0, LOBBY_SIZE));
+  const subs = lobby.members.slice(LOBBY_SIZE);
+  const order = (card: T) => (subs.includes(card.id) ? 0 : card.inVoice ? 1 : 2);
+  return cards
+    .filter((card) => !playing.has(card.id) && (subs.includes(card.id) || (!busy.has(card.id) && (card.inVoice || plays(card)))))
+    .sort((a, b) => order(a) - order(b));
 }
 
 // ---- Steps ----------------------------------------------------------------

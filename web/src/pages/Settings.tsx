@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Navigate } from 'react-router';
-import { api, attempt, useTitle } from '../lib.ts';
+import { api, attempt, formatTime, nightOf, useApi, useTitle } from '../lib.ts';
 import { useBoot } from '../store.ts';
 import { Button, MapArt } from '../ui.tsx';
 
@@ -14,6 +14,7 @@ export function Settings() {
   useTitle('Settings');
   const boot = useBoot();
   const [draft, setDraft] = useState<string[] | null>(null);
+  const backups = useApi<{ latest: number | null; days: number } | null>(boot.me.admin ? '/admin/backups' : null).data;
   if (!boot.me.admin) return <Navigate to="/" replace />;
   const pool = draft ?? boot.mapPool;
   const toggle = (map: string) => setDraft(pool.includes(map) ? pool.filter((m) => m !== map) : [...pool, map]);
@@ -42,6 +43,12 @@ export function Settings() {
           {!draft && boot.mapPoolSource === 'manual' && <Button onClick={() => save(null)}>Follow the live pool again</Button>}
         </div>
       </section>
+      {backups && (
+        <section>
+          <header className="section-head"><h2>Backups</h2></header>
+          <p className="muted">{backups.latest === null ? "There's no backup yet. Check that the app can write to its data folder." : `Every match and setting is copied to the backups folder once an hour, and the last two weeks are kept. Newest: ${nightOf(backups.latest).toLowerCase()}, ${formatTime(backups.latest)}. ${backups.days} ${backups.days === 1 ? 'day' : 'days'} saved.`}</p>
+        </section>
+      )}
     </div>
   );
 }

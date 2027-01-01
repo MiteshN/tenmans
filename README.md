@@ -25,8 +25,15 @@ To show it to someone on the same Wi-Fi, run `npm run demo:lan` instead. It prin
 - **One map, best of 3 or best of 5.** Teams stay the same for the whole series.
 - **Map bans and picks** from the live competitive map pool, then a side pick.
 - **Voice**: when a game starts, both teams move to their own channel. Afterwards everyone moves back.
+- **Getting to ten**: the host can ask for the missing players in Discord. People who turned on tags get one when a lobby opens, too.
+- **Swaps**: if someone has to leave after the teams are made, the host gives their exact spot to somebody else, on the site or with **Host tools** in Discord.
+- **Your turn**: captains get a sound on the site and a tag in Discord. The tag disappears once they've gone.
 - **Results** are found in the players' custom match history, with full scoreboards. Scores can also be entered by hand, and the other team confirms them.
 - **Ladder** for this act, any past act and all time.
+- **MVPs and recaps**: every game has an MVP, the highest combat score of all ten. After a night with two or more games the bot posts who stood out, and after an act the final standings.
+- **Predictions** for friends who don't play, with made-up points and their own ladder. See below.
+- **Head to head** between any two players.
+- **On your phone**: open the site, then **Add to Home Screen**, and it opens full screen like an app.
 
 ### Discord commands
 
@@ -36,6 +43,8 @@ To show it to someone on the same Wi-Fi, run `npm run demo:lan` instead. It prin
 | `/link` | Links your Riot ID |
 | `/rank` | Shows someone's Elo |
 | `/ladder` | Shows the top 10 |
+| `/versus` | Compares two players |
+| `/predictions` | Shows who predicts games best |
 
 ### How a series works
 
@@ -59,6 +68,21 @@ Twice a day the site looks up what each linked player has played in ranked this 
 - A win against a stronger team is worth more. Your first eight games count for half again as much.
 - Playing better than your teammates earns up to 35% more on a win, or loses up to 35% less on a loss. Winners always gain and losers always lose.
 - Voiding or correcting a match works out every later game again.
+
+### How predictions work
+
+- Anyone who isn't in a game can predict its winner in the first five minutes. You can change your mind until then.
+- Everyone starts with 1,000 points. What a team pays follows its odds: at a 25% chance, 100 points turn into 400.
+- Nobody drops below 100 points, so you can always get back in.
+- Points are made up and can't be bought or traded. If a game is cancelled or voided, everyone gets theirs back.
+
+### When someone else played
+
+Say Kai left and Rhea took over without anyone swapping them on the site. If Rhea has linked a Riot ID, the game counts for Rhea by itself. If it was an account nobody has linked, the match page says so, and an admin can press **Fix who played**. Elo is worked out again.
+
+### Forgotten lobbies
+
+A lobby closes by itself after 4 hours in which nobody did anything, or after 12 hours once its game has started. If one team had already reported a score, that score counts.
 
 ## Set it up
 
@@ -84,6 +108,19 @@ Get a free key from https://api.henrikdev.xyz/dashboard/. This API is unofficial
 4. In your Cloudflare Tunnel, point `tenmans.mugetsu.xyz` at `http://NAS_IP:30890`.
 
 To update, pull the image and restart the app.
+
+### Backups
+
+Everything is in one file, `data/tenmans.db`. It gets copied to `data/backups` every hour: one copy per day, for the last 14 days. Before an update changes the file, it's also copied to `before-update-N.db`. Settings on the site shows admins when the last copy was made.
+
+These copies are on the same disks as the original. To be safe from a broken pool too, turn on periodic snapshots and replication for the dataset in TrueNAS.
+
+To go back to a copy:
+
+1. Stop the app.
+2. In `data`, delete `tenmans.db-wal` and `tenmans.db-shm` if they're there.
+3. Copy the backup over `tenmans.db`, and check user 568 can still write to it.
+4. Start the app.
 
 ### Try it with pretend players
 

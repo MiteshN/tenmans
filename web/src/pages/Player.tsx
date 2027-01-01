@@ -23,6 +23,7 @@ export function PlayerPage() {
   const { history, maps, agents, played } = profile;
   const extra = card.roles.filter((role) => role !== card.position);
   const isMe = card.id === me.id;
+  const compare = (isMe || plays(card)) && <Link className="btn" to={isMe ? '/versus' : `/versus/${me.id}/${card.id}`}>{isMe ? 'Compare with someone' : 'Compare with you'}</Link>;
   const tracker = card.riot && `https://tracker.gg/valorant/profile/riot/${encodeURIComponent(card.riot.handle)}/overview`;
 
   return (
@@ -36,6 +37,7 @@ export function PlayerPage() {
           <p className="player-facts">
             {profile.rank && <span>#{profile.rank} all time</span>}
             <span>{card.wins}W {card.losses}L</span>
+            {card.mvps > 0 && <span>{card.mvps} {card.mvps === 1 ? 'MVP' : 'MVPs'}</span>}
             {card.streak >= 3 && <span>{card.streak} wins in a row</span>}
             {card.streak <= -3 && <span>{-card.streak} losses in a row</span>}
             {prefer && <span>Prefers <Link to={`/players/${prefer.id}`}>{prefer.name}</Link></span>}
@@ -46,9 +48,10 @@ export function PlayerPage() {
               <RankIcon player={card} size={40} />
               <span><strong>{card.riot.tierName}</strong> {card.riot.tier > 0 && `${card.riot.rr} RR`}<br /><span className="muted">{card.riot.handle}, peak {card.riot.peakTierName}</span></span>
               <a className="btn" href={tracker!} target="_blank" rel="noreferrer">tracker.gg</a>
+              {compare}
             </p>
           ) : (
-            <p className="muted">No Riot ID linked.</p>
+            <p className="player-riot muted">No Riot ID linked. {compare}</p>
           )}
         </div>
       </header>
@@ -153,7 +156,7 @@ function EditProfile({ card }: { card: PlayerCard }) {
     const list = chosen && !others.includes(chosen) ? [chosen, ...others] : others;
     return list.filter((p) => p.id !== card[kind === 'prefer' ? 'avoid' : 'prefer']);
   };
-  const save = (change: { roles?: Role[]; agent?: string | null; prefer?: string | null; avoid?: string | null }) => attempt(api('/me', { method: 'PATCH', body: change }));
+  const save = (change: { roles?: Role[]; agent?: string | null; prefer?: string | null; avoid?: string | null; pings?: boolean }) => attempt(api('/me', { method: 'PATCH', body: change }));
   const signOut = async () => {
     await fetch('/auth/logout', { method: 'POST' });
     location.href = '/';
@@ -186,6 +189,10 @@ function EditProfile({ card }: { card: PlayerCard }) {
             ))}
           </div>
           <p className="muted">People are listed once they link a Riot ID or play a 10-man. Auto-balance follows these when the teams stay about as even. Captains see them in the draft, and so does everyone else.</p>
+        </div>
+        <div>
+          <h3>Discord</h3>
+          <button type="button" className="chip" aria-pressed={card.pings} onClick={() => save({ pings: !card.pings })}>Tag me when a lobby opens or needs players</button>
         </div>
         {statsEnabled && (
           <div>

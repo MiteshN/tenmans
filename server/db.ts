@@ -1,6 +1,8 @@
 // SQLite storage. Every match keeps enough to rebuild the whole ladder from scratch,
 // so voiding or correcting an old game always gives the right ratings.
 
+import { mkdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   BestOf,
@@ -16,7 +18,9 @@ import type {
   TeamIndex,
 } from '../shared/types.ts';
 import { average, DEFAULT_ELO, eloChanges, winChance } from './core/elo.ts';
+import type { StoredBet } from './core/bets.ts';
 import { seriesScore } from './core/lobby.ts';
+import { mvpOf } from './core/recap.ts';
 
 const SCHEMA = `
 CREATE TABLE players (
@@ -111,7 +115,30 @@ const MIGRATIONS = [
    ALTER TABLE players ADD COLUMN avoid_id TEXT REFERENCES players(id);
    ALTER TABLE accounts ADD COLUMN played TEXT;
    ALTER TABLE accounts ADD COLUMN played_at INTEGER NOT NULL DEFAULT 0;`,
+  // Lobby pings, predictions, and noticing when someone else played in a player's spot.
+  `ALTER TABLE players ADD COLUMN pings INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE match_players ADD COLUMN played_as TEXT;
+   CREATE TABLE bets (
+     match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+     player_id TEXT NOT NULL REFERENCES players(id),
+     team INTEGER NOT NULL,
+     stake INTEGER NOT NULL,
+     chance REAL NOT NULL,
+     placed_at INTEGER NOT NULL,
+     PRIMARY KEY (match_id, player_id)
+   );`,
 ];
+
+/** Best of the ten in each game, in the same order as mvpOf in core/recap.ts. */
+const MVPS = `
+  SELECT player_id, count(*) AS n FROM (
+    SELECT mp.player_id, row_number() OVER (
+      PARTITION BY mp.match_id
+      ORDER BY mp.acs DESC, (mp.team = 0 AND m.score_a > m.score_b) OR (mp.team = 1 AND m.score_b > m.score_a) DESC, mp.kills DESC, mp.player_id
+    ) AS place
+    FROM match_players mp JOIN matches m ON m.id = mp.match_id
+    WHERE m.game = ? AND m.status = 'done' AND mp.acs IS NOT NULL AND m.ended_at >= ? AND m.ended_at < ?
+  ) WHERE place = 1 GROUP BY player_id`;
 
 /** What people set about themselves. */
 export type Choices = { roles: Role[]; agent: string | null; prefer: string | null; avoid: string | null };
@@ -143,6 +170,9 @@ export type LineStats = {
 
 type Row = Record<string, any>;
 
+/** Copies live in a folder next to the database. */
+export const backupsOf = (path: string) => join(dirname(path), 'backups');
+
 export class Store {
   private db: DatabaseSync;
 
@@ -151,11 +181,20 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
     const { user_version: version } = this.get('PRAGMA user_version')!;
     const steps = [SCHEMA, ...MIGRATIONS];
+    // An update is about to change how things are stored. Keep a copy of how they were.
+    if (version > 0 && version < steps.length && path !== ':memory:') this.copyTo(join(backupsOf(path), `before-update-${steps.length}.db`));
     for (let v = version; v < steps.length; v++) this.transaction(() => this.db.exec(`${steps[v]} PRAGMA user_version = ${v + 1};`));
   }
 
   close() {
     this.db.close();
+  }
+
+  /** Writes a complete copy to a new file. Safe while the site is running. */
+  copyTo(file: string) {
+    mkdirSync(dirname(file), { recursive: true });
+    rmSync(file, { force: true });
+    this.run('VACUUM INTO ?', file);
   }
 
   private all(sql: string, ...params: any[]): Row[] {
@@ -216,6 +255,14 @@ export class Store {
     this.run('UPDATE players SET roles = ?, agent = ?, prefer_id = ?, avoid_id = ? WHERE id = ?', JSON.stringify(roles), agent, prefer, avoid, id);
   }
 
+  setPings(id: string, on: boolean) {
+    this.run('UPDATE players SET pings = ? WHERE id = ?', on ? 1 : 0, id);
+  }
+
+  private mvps(game: GameId, from = 0, to = Number.MAX_SAFE_INTEGER): Map<string, number> {
+    return new Map(this.all(MVPS, game, from, to).map((row) => [row.player_id, row.n]));
+  }
+
   rating(id: string, game: GameId): { elo: number; games: number; seed: number; peak: number } {
     const row = this.get('SELECT elo, games, seed, peak FROM ratings WHERE player_id = ? AND game = ?', id, game);
     return row
@@ -258,6 +305,7 @@ export class Store {
     );
     for (const row of agents) customAgents.set(row.player_id, [...(customAgents.get(row.player_id) ?? []), { agent: row.agent, games: row.n }]);
 
+    const mvps = this.mvps(game);
     return this.all(
       `SELECT p.*, r.elo, r.games, r.wins, r.losses, r.streak,
               a.handle, a.region, a.tier, a.tier_name, a.rr, a.peak_tier, a.peak_tier_name, a.updated_at, a.played,
@@ -287,6 +335,7 @@ export class Store {
         form: form.get(row.id) ?? [],
         acs: row.acs,
         kd: row.kd,
+        mvps: mvps.get(row.id) ?? 0,
         roles: JSON.parse(row.roles),
         played,
         customAgents: custom,
@@ -306,6 +355,7 @@ export class Store {
               updatedAt: row.updated_at,
             }
           : null,
+        pings: row.pings === 1,
         inVoice: voice.has(row.id),
       };
     });
@@ -368,6 +418,12 @@ export class Store {
     );
   }
 
+  /** How a lobby was last, also after it closed. */
+  lobby(id: string): Lobby | null {
+    const row = this.get('SELECT state FROM lobbies WHERE id = ?', id);
+    return row ? JSON.parse(row.state) : null;
+  }
+
   activeLobbies(): Lobby[] {
     return this.all('SELECT state FROM lobbies WHERE active = 1 ORDER BY updated_at').map((row) => JSON.parse(row.state));
   }
@@ -387,6 +443,11 @@ export class Store {
     return row ? this.lobbyMessage(row.id) : null;
   }
 
+  /** Where lobbies get posted, for news that isn't about one of them. */
+  lastChannel(): string | null {
+    return this.get('SELECT channel_id FROM lobbies WHERE channel_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1')?.channel_id ?? null;
+  }
+
   setLobbyMessage(id: string, channelId: string, messageId: string) {
     this.run('UPDATE lobbies SET channel_id = ?, message_id = ? WHERE id = ?', channelId, messageId, id);
   }
@@ -395,24 +456,54 @@ export class Store {
 
   startMatch(lobby: Lobby, now: number): number {
     return this.transaction(() => {
-      const elo = (id: string) => this.rating(id, lobby.game).elo;
-      const [a, b] = lobby.teams.map((team) => average(team.map(elo))) as [number, number];
       const inserted = this.run(
-        "INSERT INTO matches (game, status, map, win_chance, started_at, best_of) VALUES (?, 'live', ?, ?, ?, ?)",
-        lobby.game, lobby.map, winChance(a, b), now, lobby.settings.bestOf,
+        "INSERT INTO matches (game, status, map, started_at, best_of) VALUES (?, 'live', ?, ?, ?)",
+        lobby.game, lobby.map, now, lobby.settings.bestOf,
       );
       const id = Number(inserted.lastInsertRowid);
       if (lobby.settings.bestOf > 1) this.run('UPDATE matches SET series_id = ? WHERE id = ?', lobby.maps[0]?.matchId ?? id, id);
-      lobby.teams.forEach((team, t) =>
-        team.forEach((playerId, slot) =>
-          this.run(
-            'INSERT INTO match_players (match_id, player_id, team, captain, slot, elo_before) VALUES (?, ?, ?, ?, ?, ?)',
-            id, playerId, t, lobby.captains?.[t] === playerId ? 1 : 0, slot, elo(playerId),
-          ),
-        ),
-      );
+      this.seat(id, lobby);
       return id;
     });
+  }
+
+  /** Writes down who plays on which team, and the odds that gives. */
+  private seat(matchId: number, lobby: Lobby) {
+    const elo = (id: string) => this.rating(id, lobby.game).elo;
+    const [a, b] = lobby.teams.map((team) => average(team.map(elo))) as [number, number];
+    this.run('UPDATE matches SET win_chance = ? WHERE id = ?', winChance(a, b), matchId);
+    lobby.teams.forEach((team, t) =>
+      team.forEach((playerId, slot) =>
+        this.run(
+          'INSERT INTO match_players (match_id, player_id, team, captain, slot, elo_before) VALUES (?, ?, ?, ?, ?, ?)',
+          matchId, playerId, t, lobby.captains?.[t] === playerId ? 1 : 0, slot, elo(playerId),
+        ),
+      ),
+    );
+  }
+
+  /** The teams of a live game changed: someone came in for someone else. */
+  reseat(matchId: number, lobby: Lobby) {
+    this.transaction(() => {
+      this.run('DELETE FROM match_players WHERE match_id = ?', matchId);
+      this.seat(matchId, lobby);
+      this.dropPlayersBets(matchId);
+    });
+  }
+
+  /** Someone else played. The spot, its stats and its Elo become theirs. */
+  swapLine(matchId: number, out: string, incoming: string) {
+    this.transaction(() => {
+      this.run('UPDATE match_players SET player_id = ?, played_as = NULL WHERE match_id = ? AND player_id = ?', incoming, matchId, out);
+      this.dropPlayersBets(matchId);
+      const match = this.match(matchId);
+      if (match?.status === 'done') this.rebuildLadder(match.game);
+    });
+  }
+
+  /** Nobody gets to bet on their own game. */
+  private dropPlayersBets(matchId: number) {
+    this.run('DELETE FROM bets WHERE match_id = ?1 AND player_id IN (SELECT player_id FROM match_players WHERE match_id = ?1)', matchId);
   }
 
   /** Removes a game that never finished. Finished games are voided instead. */
@@ -430,14 +521,14 @@ export class Store {
     });
   }
 
-  attachScoreboard(id: number, external: { id: string; map: string | null }, lines: Map<string, LineStats>) {
+  attachScoreboard(id: number, external: { id: string; map: string | null }, lines: Map<string, LineStats>, playedAs: Map<string, string> = new Map()) {
     this.transaction(() => {
       this.run('UPDATE matches SET external_id = ?, map = coalesce(?, map) WHERE id = ?', external.id, external.map, id);
       for (const [playerId, s] of lines) {
         this.run(
-          `UPDATE match_players SET agent = ?, kills = ?, deaths = ?, assists = ?, acs = ?, adr = ?, hs = ?, first_kills = ?
+          `UPDATE match_players SET agent = ?, kills = ?, deaths = ?, assists = ?, acs = ?, adr = ?, hs = ?, first_kills = ?, played_as = ?
            WHERE match_id = ? AND player_id = ?`,
-          s.agent, s.kills, s.deaths, s.assists, s.acs, s.adr, s.hs, s.firstKills, id, playerId,
+          s.agent, s.kills, s.deaths, s.assists, s.acs, s.adr, s.hs, s.firstKills, playedAs.get(playerId) ?? null, id, playerId,
         );
       }
       const match = this.match(id)!;
@@ -496,6 +587,7 @@ export class Store {
         adr: row.adr,
         hs: row.hs,
         firstKills: row.first_kills,
+        playedAs: row.played_as,
       });
       lines.set(row.match_id, list);
     }
@@ -503,17 +595,19 @@ export class Store {
     return rows.map((row) => {
       const matchLines = lines.get(row.id) ?? [];
       const name = (team: TeamIndex) => matchLines.find((l) => l.team === team && l.captain)?.name ?? `Team ${team + 1}`;
+      const score: [number, number] | null = row.score_a === null ? null : [row.score_a, row.score_b];
       return {
         id: row.id,
         game: row.game,
         status: row.status,
         map: row.map,
-        score: row.score_a === null ? null : [row.score_a, row.score_b],
+        score,
         teamNames: [name(0), name(1)],
         winChance: row.win_chance,
         startedAt: row.started_at,
         endedAt: row.ended_at,
         hasScoreboard: matchLines.some((l) => l.acs !== null),
+        mvp: score && mvpOf({ score, lines: matchLines }),
         series: series.get(row.series_id) ?? null,
         lines: matchLines,
       };
@@ -541,6 +635,17 @@ export class Store {
     return this.summaries(this.all(sql, ...params, options.limit));
   }
 
+  /** Every game that ended in a period, oldest first. */
+  finished(game: GameId, from = 0, to = Number.MAX_SAFE_INTEGER): MatchSummary[] {
+    return this.summaries(this.all("SELECT * FROM matches WHERE game = ? AND status = 'done' AND ended_at >= ? AND ended_at < ? ORDER BY ended_at, id", game, from, to));
+  }
+
+  /** Just when each game was played, oldest first. */
+  timeline(game: GameId): { id: number; startedAt: number; endedAt: number }[] {
+    return this.all("SELECT id, started_at, ended_at FROM matches WHERE game = ? AND status = 'done' ORDER BY ended_at, id", game)
+      .map((row) => ({ id: row.id, startedAt: row.started_at, endedAt: row.ended_at }));
+  }
+
   /** Live games, plus recent ones still missing their scoreboard. */
   matchesToCheck(game: GameId, since: number): MatchSummary[] {
     return this.summaries(
@@ -559,6 +664,7 @@ export class Store {
 
   /** Standings for a period. `gained` is the Elo won or lost inside it. */
   ladder(game: GameId, from: number, to: number): LadderRow[] {
+    const mvps = this.mvps(game, from, to);
     return this.all(
       `SELECT mp.player_id, count(*) AS games, sum(mp.elo_delta) AS gained,
               sum((m.score_a > m.score_b) = (mp.team = 0)) AS wins,
@@ -579,6 +685,7 @@ export class Store {
       adr: row.adr,
       hs: row.hs,
       kd: row.kd,
+      mvps: mvps.get(row.player_id) ?? 0,
     }));
   }
 
@@ -640,6 +747,34 @@ export class Store {
          wins = excluded.wins, losses = excluded.losses, streak = excluded.streak`,
     );
     for (const [id, r] of ratings) save.run(id, game, r.elo, r.peak, r.games, r.wins, r.losses, r.streak);
+  }
+
+  // ---- Predictions --------------------------------------------------------
+
+  /** One per person and game. Betting again replaces it. */
+  placeBet(matchId: number, playerId: string, team: TeamIndex, stake: number, chance: number, now: number) {
+    this.run(
+      `INSERT INTO bets (match_id, player_id, team, stake, chance, placed_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(match_id, player_id) DO UPDATE SET team = excluded.team, stake = excluded.stake, chance = excluded.chance, placed_at = excluded.placed_at`,
+      matchId, playerId, team, stake, chance, now,
+    );
+  }
+
+  /** In the order the games ended, with the ones being played last. Voided games don't count. */
+  bets(game: GameId, matchId?: number): StoredBet[] {
+    return this.all(
+      `SELECT b.*, m.status, m.score_a, m.score_b FROM bets b JOIN matches m ON m.id = b.match_id
+       WHERE m.game = ?1 AND m.status IN ('live', 'done') AND (?2 IS NULL OR m.id = ?2) AND (m.status = 'live' OR m.score_a <> m.score_b)
+       ORDER BY m.ended_at IS NULL, m.ended_at, m.id, b.placed_at`,
+      game, matchId ?? null,
+    ).map((row) => ({
+      matchId: row.match_id,
+      playerId: row.player_id,
+      team: row.team as TeamIndex,
+      stake: row.stake,
+      chance: row.chance,
+      winner: row.status === 'live' ? null : row.score_a > row.score_b ? 0 : 1,
+    }));
   }
 
   // ---- Sessions -----------------------------------------------------------

@@ -24,9 +24,10 @@ beforeEach(async () => {
     member: async (id) => (left.has(id) ? null : { id, name: id, avatar: null, admin: id === 'admin' }),
     splitVoice: async () => 0,
     mergeVoice: async () => 0,
+    callPlayers: async () => {},
   };
   const auth = new Auth(app, community, { mode: 'demo', defaultUser: 'player' });
-  server = await createServer({ app, community, auth, media: new Media('unused', content), demo: false, logger: false });
+  server = await createServer({ app, community, auth, media: new Media('unused', content), backups: null, demo: false, logger: false });
 });
 afterEach(() => server.close());
 
@@ -39,7 +40,7 @@ async function login(id: string) {
 }
 
 it('shows nothing to people who are not signed in', async () => {
-  for (const url of ['/api/bootstrap', '/api/players', '/api/ladder', '/api/matches']) {
+  for (const url of ['/api/bootstrap', '/api/players', '/api/ladder', '/api/matches', '/api/matches/1/bets', '/api/predictions', '/api/nights/1', '/api/versus/admin/player', '/api/acts/x/awards', '/api/admin/backups']) {
     expect((await server.inject({ url, headers })).statusCode).toBe(401);
   }
   const forged = { ...headers, cookie: 'tenmans_session=guess' };
@@ -62,6 +63,9 @@ it('keeps admin actions for admins', async () => {
   const seed = (who: typeof admin) => server.inject({ method: 'POST', url: '/api/admin/players/player/seed', payload: { seed: 1200 }, headers: who });
   expect((await seed(player)).statusCode).toBe(403);
   expect((await server.inject({ method: 'PUT', url: '/api/admin/pool', payload: { maps: null }, headers: player })).statusCode).toBe(403);
+  const fix = (who: typeof admin) => server.inject({ method: 'POST', url: '/api/admin/matches/1/player', payload: { out: 'player', in: 'admin' }, headers: who });
+  expect((await fix(player)).statusCode).toBe(403);
+  expect((await server.inject({ url: '/api/admin/backups', headers: player })).statusCode).toBe(403);
   expect((await seed(admin)).statusCode).toBe(200);
   expect((await server.inject({ url: '/api/players', headers: player })).json()[0]).toMatchObject({ id: 'player', elo: 1200 });
 });
@@ -89,4 +93,31 @@ it('locks out someone who left the Discord server', async () => {
   const me = await login('player');
   left.add('player');
   expect((await server.inject({ url: '/api/players', headers: me })).statusCode).toBe(401);
+});
+
+it('answers for nights, comparisons and predictions, also when there is nothing yet', async () => {
+  const me = await login('player');
+  const get = async (url: string) => {
+    const response = await server.inject({ url: `/api${url}`, headers: me });
+    return [response.statusCode, response.json()];
+  };
+  expect(await get('/predictions')).toEqual([200, { board: [], mine: { points: 1000, free: 1000 } }]);
+  expect(await get('/matches/1/bets')).toEqual([200, []]);
+  expect(await get('/versus/player/admin')).toMatchObject([200, { together: { games: 0 }, matches: [] }]);
+  for (const url of ['/nights/1', '/nights/x', '/versus/player/player', '/versus/player/nobody', '/acts/x/awards']) expect((await get(url))[0]).toBe(404);
+});
+
+it('only lets people turn tags on for themselves, and asks for players as the host', async () => {
+  const [me, other] = [await login('player'), await login('admin')];
+  const patch = (payload: object) => server.inject({ method: 'PATCH', url: '/api/me', payload, headers: me });
+  const tagged = async () => (await server.inject({ url: '/api/players', headers: me })).json<{ id: string; pings: boolean }[]>().filter((card) => card.pings).map((card) => card.id);
+  await patch({ pings: 'yes' });
+  expect(await tagged()).toEqual([]);
+  await patch({ pings: true });
+  expect(await tagged()).toEqual(['player']);
+  const lobby = (await server.inject({ method: 'POST', url: '/api/lobbies', payload: {}, headers: other })).json<Lobby>();
+  const call = (who: typeof me) => server.inject({ method: 'POST', url: `/api/lobbies/${lobby.id}/call`, headers: who });
+  expect((await call(me)).statusCode).toBe(400);
+  expect((await call(other)).json()).toEqual({ tagged: 1 });
+  expect((await server.inject({ method: 'POST', url: '/api/matches/1/bet', payload: { team: 0, stake: 50 }, headers: me })).statusCode).toBe(400);
 });

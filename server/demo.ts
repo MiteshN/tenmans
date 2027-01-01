@@ -8,7 +8,9 @@ import { parseEnv } from 'node:util';
 import type { Lobby } from '../shared/types.ts';
 import { App } from './app.ts';
 import type { Community, Member } from './community.ts';
+import { Backups } from './backup.ts';
 import { fairTeams } from './core/balance.ts';
+import { STAKES } from './core/bets.ts';
 import { createLobby, currentMap, finishMap, LOBBY_SIZE } from './core/lobby.ts';
 import { Store } from './db.ts';
 import { Auth } from './http/auth.ts';
@@ -42,6 +44,7 @@ const community: Community = {
   },
   splitVoice: async (lobby) => lobby.teams.flat().length,
   mergeVoice: async () => LOBBY_SIZE,
+  callPlayers: async () => {},
 };
 
 function seedHistory(store: Store, content: GameContent) {
@@ -70,6 +73,12 @@ function seedHistory(store: Store, content: GameContent) {
         const index = currentMap(lobby);
         const start = at + index * 55 * 60_000;
         const id = store.startMatch(lobby, start);
+        // Whoever isn't playing watches and predicts. From the numbers at hand, so the history stays the same.
+        const chance = store.match(id)!.winChance;
+        FRIENDS.filter((f) => !present.includes(f)).forEach((f, i) => {
+          const team = (id * 7 + i * 3 + f.skill) % 5 < (chance > 0.5 ? 3 : 2) ? 0 : 1;
+          store.placeBet(id, f.id, team, STAKES[(id + i) % 3]!, team === 0 ? chance : 1 - chance, start);
+        });
         const { score, players } = playGame(option.teams, agentId);
         if (random() > 0.06) {
           const stats = new Map(players.map((p) => [p.puuid.slice('puuid-'.length), p]));
@@ -91,8 +100,10 @@ if (!store.player(YOU)) seedHistory(store, content);
 
 const app = new App(store, stats, content);
 stats.app = app;
+const backups = new Backups(store, join(dir, 'backups'));
+backups.run();
 const auth = new Auth(app, community, { mode: 'demo', defaultUser: YOU });
-const server = await createServer({ app, community, auth, media: new Media(join(dir, 'media'), content), demo: true, logger: true });
+const server = await createServer({ app, community, auth, media: new Media(join(dir, 'media'), content), backups, demo: true, logger: true });
 // Anyone can sign in as anyone here, so only this computer gets in unless you ask for --lan.
 await server.listen({ port: PORT, host: LAN ? '0.0.0.0' : '127.0.0.1' });
 app.start();

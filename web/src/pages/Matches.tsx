@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import type { Lobby, MatchLine, MatchSummary, TeamIndex } from '../../../shared/types.ts';
+import { plays } from '../../../server/core/lobby.ts';
+import type { Bet, Lobby, MatchLine, MatchSummary, TeamIndex } from '../../../shared/types.ts';
 import { api, attempt, fixed, formatTime, nightOf, useApi, useTitle, winnerOf } from '../lib.ts';
 import { ScoreForm } from '../room/Live.tsx';
 import { seriesLine, SeriesTiles } from '../Series.tsx';
+import { SwapDialog } from '../SwapDialog.tsx';
 import { useMe, useStore } from '../store.ts';
 import { AgentArt, AgentIcon, Avatar, Button, ConfirmButton, Delta, MapArt, Notice, PlayerLink } from '../ui.tsx';
 
@@ -85,12 +87,41 @@ export function Matches() {
       {all.length === 0 && <p className="empty">No games yet. Open a lobby and the results land here.</p>}
       {[...nights].map(([night, matches]) => (
         <section key={night} className="night">
-          <h2>{night}</h2>
+          <header className="section-head">
+            <h2>{night}</h2>
+            {matches.filter((match) => match.status === 'done').length > 1 && <Link to={`/nights/${matches.find((match) => match.status === 'done')!.id}`}>Recap</Link>}
+          </header>
           <MatchList matches={matches} />
         </section>
       ))}
       {all.length >= 20 && !done && <div className="actions actions-center"><Button onClick={more}>Show older games</Button></div>}
     </div>
+  );
+}
+
+/** Who predicted the game right, and what it did to their points. */
+function Calls({ matchId, winner, change }: { matchId: number; winner: TeamIndex; change: unknown }) {
+  const players = useStore((s) => s.players);
+  const { data: bets } = useApi<Bet[]>(`/matches/${matchId}/bets`, change, winner);
+  if (!bets || bets.length === 0) return null;
+  const sides = [
+    { title: 'Called it', bets: bets.filter((bet) => bet.team === winner), points: (bet: Bet) => bet.pays - bet.stake },
+    { title: 'Got it wrong', bets: bets.filter((bet) => bet.team !== winner), points: (bet: Bet) => -bet.stake },
+  ];
+  return (
+    <section className="calls" aria-label="Predictions">
+      {sides.filter((side) => side.bets.length > 0).map((side) => (
+        <div key={side.title}>
+          <h3>{side.title}</h3>
+          <ul>
+            {side.bets.map((bet) => {
+              const player = players.get(bet.playerId);
+              return player && <li key={player.id}><Link className="who" to={`/players/${player.id}`}><Avatar player={player} size={28} /><strong>{player.name}</strong></Link> <Delta value={side.points(bet)} /></li>;
+            })}
+          </ul>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -102,6 +133,8 @@ export function MatchPage() {
   const busy = useStore((s) => s.lobbies.some((lobby) => lobby.members.includes(me.id)));
   const { data: match, error } = useApi<MatchSummary>(`/matches/${id}`, change);
   const [fixing, setFixing] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const players = useStore((s) => s.players);
   useTitle(match?.score ? `${match.teamNames[0]} ${match.score[0]}-${match.score[1]} ${match.teamNames[1]}` : 'Match');
   if (error) return <Notice title="No such match" action={<Link className="btn btn-primary" to="/matches">All matches</Link>}>{error}</Notice>;
   if (!match) return <div className="page" />;
@@ -115,6 +148,11 @@ export function MatchPage() {
   const correct = async (score: [number, number]) => {
     if (await attempt(api(`/admin/matches/${match.id}/score`, { body: { score } }))) setFixing(false);
   };
+
+  const strangers = match.lines.filter((line) => line.playedAs);
+  const fixPlayer = (out: string, incoming: string) =>
+    attempt(api(`/admin/matches/${match.id}/player`, { body: { out, in: incoming } })).then((result) => result !== null);
+  const others = [...players.values()].filter((p) => !match.lines.some((line) => line.playerId === p.id)).sort((a, b) => Number(plays(b)) - Number(plays(a)) || a.name.localeCompare(b.name));
 
   return (
     <div className="match-page">
@@ -145,14 +183,30 @@ export function MatchPage() {
         )}
         {match.status === 'void' && <p className="banner">This match is voided. It doesn't count for Elo or stats.</p>}
         {match.status === 'done' && !match.hasScoreboard && <p className="banner">No scoreboard yet, so Elo went by the result alone. If it turns up in someone's match history, it gets added and Elo is worked out again.</p>}
+        {strangers.map((line) => (
+          <p key={line.playerId} className="banner"><strong>{line.name}</strong>'s linked account wasn't in this game, but <strong>{line.playedAs}</strong> was. If that was someone else, {me.admin ? 'use "Fix who played" below' : 'ask an admin to fix it'}.</p>
+        ))}
         {([0, 1] as TeamIndex[]).map((team) => <Scoreboard key={team} match={match} team={team} />)}
+        {winner !== null && match.status === 'done' && <Calls matchId={match.id} winner={winner} change={change} />}
         <div className="actions">
           {match.status === 'done' && played && !busy && <Button tone="primary" className="btn-big" onClick={again}>Play again with these ten</Button>}
           {me.admin && match.status === 'done' && <Button onClick={() => setFixing(!fixing)} aria-expanded={fixing}>Correct the score</Button>}
+          {me.admin && match.status === 'done' && <Button onClick={() => setSwapping(true)}>Fix who played</Button>}
           {me.admin && match.status === 'done' && <ConfirmButton confirm="Sure? Void it" onConfirm={() => attempt(api(`/admin/matches/${match.id}/void`, { body: { void: true } }))}>Void match</ConfirmButton>}
           {me.admin && match.status === 'void' && <Button onClick={() => attempt(api(`/admin/matches/${match.id}/void`, { body: { void: false } }))}>Count it again</Button>}
         </div>
         {fixing && match.score && <ScoreForm names={match.teamNames} initial={match.score} onSubmit={correct} submit="Save score" />}
+        {swapping && (
+          <SwapDialog
+            title="Fix who played"
+            labels={["Who wasn't there?", 'Who played instead?']}
+            leaving={match.lines.map((line) => ({ player: { id: line.playerId, name: line.name, avatar: line.avatar, agent: line.agent }, team: line.team, note: line.playedAs ? `as ${line.playedAs}` : `Team ${match.teamNames[line.team]}` }))}
+            coming={others.map((player) => ({ player, team: null, note: '' }))}
+            empty="There's nobody else here yet."
+            onSwap={fixPlayer}
+            onClose={() => setSwapping(false)}
+          />
+        )}
       </div>
     </div>
   );
@@ -185,7 +239,8 @@ function Scoreboard({ match, team }: { match: MatchSummary; team: TeamIndex }) {
                 <PlayerLink id={line.playerId}>
                   {line.agent ? <AgentIcon agent={line.agent} /> : <Avatar player={line} size={34} />}
                   <strong>{line.name}</strong>
-                  {line.captain && <span className="tag">Captain</span>}
+                  {line.playerId === match.mvp && <span className="tag tag-mvp">MVP</span>}
+                  {line.captain && <span className="tag tag-quiet">Captain</span>}
                 </PlayerLink>
               </th>
               <td className="num">{match.status === 'done' ? <><Delta value={line.eloDelta} /> <span className="muted">{line.eloBefore + line.eloDelta}</span></> : '–'}</td>

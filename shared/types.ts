@@ -60,6 +60,10 @@ export type Lobby = {
   status: LobbyStatus;
   hostId: string;
   createdAt: number;
+  /** The last time anything happened in it. Forgotten lobbies close by themselves. */
+  touchedAt: number;
+  /** Closed because nobody had touched it for hours. */
+  quiet?: true;
   settings: LobbySettings;
   /** In join order. The first ten play; the rest are subs. */
   members: string[];
@@ -101,6 +105,8 @@ export type LobbyAction =
   | { type: 'report'; score: [number, number]; matchId?: number }
   | { type: 'confirm' }
   | { type: 'reject' }
+  /** `in` takes the exact place of `out`, once teams are being made. */
+  | { type: 'swap'; out: string; in: string }
   | { type: 'reset' }
   | { type: 'cancel' };
 
@@ -145,6 +151,8 @@ export type PlayerCard = {
   /** Average combat score and K/D over their 10-mans, when we have scoreboards. */
   acs: number | null;
   kd: number | null;
+  /** Games where they were the best of all ten. */
+  mvps: number;
   /** The roles they say they play. */
   roles: Role[];
   /** The role they actually play most: in Valorant this act, else in 10-mans, else the first one they chose. */
@@ -160,6 +168,8 @@ export type PlayerCard = {
   /** They picked that agent themselves, instead of it being their most played. */
   agentChosen: boolean;
   riot: RiotAccount | null;
+  /** Wants to be tagged in Discord when a lobby opens or needs people. */
+  pings: boolean;
   /** In a voice channel right now. */
   inVoice: boolean;
 };
@@ -180,6 +190,8 @@ export type MatchLine = {
   adr: number | null;
   hs: number | null;
   firstKills: number | null;
+  /** Their linked account wasn't in the game, and this one nobody has linked was in their spot. */
+  playedAs: string | null;
 };
 
 /** The series a match belongs to. Teams are the same way round in every map. */
@@ -203,6 +215,8 @@ export type MatchSummary = {
   startedAt: number;
   endedAt: number | null;
   hasScoreboard: boolean;
+  /** The best of all ten. Null without a scoreboard. */
+  mvp: string | null;
   /** Null for a single game. */
   series: MatchSeries | null;
   lines: MatchLine[];
@@ -238,6 +252,45 @@ export type LadderRow = {
   adr: number | null;
   hs: number | null;
   kd: number | null;
+  mvps: number;
+};
+
+/** Something worth remembering from a night or an act. */
+export type Award = {
+  kind: 'mvp' | 'climber' | 'game' | 'streak' | 'beating';
+  title: string;
+  /** Null for awards about a whole game. */
+  playerId: string | null;
+  value: string;
+  note: string;
+  matchId: number | null;
+  map: string | null;
+};
+
+/** Games with no long break in between, whatever the calendar says. */
+export type Night = { matches: MatchSummary[]; awards: Award[] };
+
+/** One person's side of a head to head. Stats are from the games they played against each other. */
+export type VersusSide = { wins: number; acs: number | null; kd: number | null; adr: number | null; mvps: number };
+export type Versus = {
+  players: [PlayerCard, PlayerCard];
+  against: [VersusSide, VersusSide];
+  together: { games: number; wins: number };
+  /** Games with both of them, newest first. */
+  matches: MatchSummary[];
+};
+
+/** Made-up points on who wins a game. */
+export type Bet = { playerId: string; team: TeamIndex; stake: number; /** What comes back if they're right, stake included. */ pays: number };
+/** What people put on a live game, when it closes, and team 0's chance, which sets what it pays. */
+export type Predictions = { until: number; chance: number; bets: Bet[] };
+export type Predictor = {
+  playerId: string;
+  points: number;
+  /** Points on games that are still being played. */
+  riding: number;
+  right: number;
+  wrong: number;
 };
 
 /** A Valorant act, such as "V26 Act VI". */
@@ -264,7 +317,8 @@ export type Bootstrap = {
 };
 
 export type ServerEvent =
-  | { type: 'lobbies'; lobbies: Lobby[]; now: number }
+  /** `predictions` has an entry for every live match, by match id. */
+  | { type: 'lobbies'; lobbies: Lobby[]; predictions: Record<number, Predictions>; now: number }
   | { type: 'players'; players: PlayerCard[] }
   | { type: 'match'; matchId: number }
   | { type: 'voice'; members: string[] }

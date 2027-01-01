@@ -75,6 +75,7 @@ export function useNow(active: boolean, every = 200): number {
 
 export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
 export const percent = (part: number, whole: number) => (whole === 0 ? '–' : `${Math.round((part / whole) * 100)}%`);
+export const whole = (n: number) => n.toLocaleString();
 export const fixed = (n: number | null, digits = 0) => (n === null ? '–' : n.toFixed(digits));
 
 export const winnerOf = (match: MatchSummary): TeamIndex | null =>

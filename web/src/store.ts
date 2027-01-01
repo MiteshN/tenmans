@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Bootstrap, Lobby, PlayerCard, ServerEvent } from '../../shared/types.ts';
+import type { Bootstrap, Lobby, PlayerCard, Predictions, ServerEvent } from '../../shared/types.ts';
 import { api, ApiError } from './lib.ts';
 
 type State = {
@@ -7,6 +7,8 @@ type State = {
   boot: Bootstrap | null;
   players: Map<string, PlayerCard>;
   lobbies: Lobby[];
+  /** Predictions for live games, by match id. */
+  predictions: Record<number, Predictions>;
   /** Server time minus this device's time, so countdowns agree on every screen. */
   clockOffset: number;
   online: boolean;
@@ -26,6 +28,7 @@ export const useStore = create<State>((set, get) => ({
   boot: null,
   players: new Map(),
   lobbies: [],
+  predictions: {},
   clockOffset: 0,
   online: true,
   match: null,
@@ -68,7 +71,7 @@ function connect() {
   ws.onmessage = (message) => {
     const event = JSON.parse(message.data) as ServerEvent;
     const state = useStore.getState();
-    if (event.type === 'lobbies') useStore.setState({ lobbies: event.lobbies, clockOffset: event.now - Date.now() });
+    if (event.type === 'lobbies') useStore.setState({ lobbies: event.lobbies, predictions: event.predictions, clockOffset: event.now - Date.now() });
     else if (event.type === 'players') useStore.setState({ players: byId(event.players) });
     else if (event.type === 'match') useStore.setState({ match: { id: event.matchId, seq: (state.match?.seq ?? 0) + 1 } });
     else if (event.type === 'content') void state.load();

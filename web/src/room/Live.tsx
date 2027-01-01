@@ -7,6 +7,7 @@ import { seriesLine, SeriesTiles } from '../Series.tsx';
 import { useBoot, useStore } from '../store.ts';
 import { Button } from '../ui.tsx';
 import { TeamSlab } from './Draft.tsx';
+import { PredictionPanel } from './Predict.tsx';
 import { otherTeam, useTeams, type RoomProps } from './Room.tsx';
 import { OddsBar } from './Vote.tsx';
 
@@ -51,6 +52,7 @@ export function LiveRoom({ lobby, act }: RoomProps) {
           <span className={`key t${otherTeam(attackers)}`} />{teams.name(otherTeam(attackers))} defends
         </p>
         <OddsBar chance={winChance(teams.avg(0), teams.avg(1))} names={names} />
+        {mine === null && <PredictionPanel lobby={lobby} names={names} />}
 
         {lobby.report ? (
           <Pending lobby={lobby} act={act} canConfirm={me.admin || (mine !== null && mine !== teamOf(lobby, lobby.report.by))} canReject={canReport} />
@@ -71,6 +73,7 @@ export function LiveRoom({ lobby, act }: RoomProps) {
             <Button onClick={() => voice(false)}>Everyone back</Button>
           </div>
         )}
+        {mine !== null && <PredictionPanel lobby={lobby} names={names} />}
       </section>
       <TeamSlab lobby={lobby} team={1} active={false} />
     </div>

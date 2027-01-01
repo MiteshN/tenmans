@@ -5,6 +5,8 @@ import { Events } from 'discord.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LobbySettings } from '../shared/types.ts';
 import { App } from '../server/app.ts';
+import { turnOf, undrafted } from '../server/core/lobby.ts';
+import { awards } from '../server/core/recap.ts';
 import { Store } from '../server/db.ts';
 import { DiscordBot } from '../server/discord/bot.ts';
 import { addFriends, FRIENDS, PretendStats, step } from '../server/pretend.ts';
@@ -32,7 +34,10 @@ function fakeDiscord() {
       messages.push(sent);
       return sent;
     },
-    messages: { edit: async (id: string, body: any) => void messages.find((m) => m.id === id)!.edits.push(body) },
+    messages: {
+      edit: async (id: string, body: any) => void messages.find((m) => m.id === id)!.edits.push(body),
+      delete: async (id: string) => void (messages.find((m) => m.id === id)!.deleted = true),
+    },
   };
   channels.set('text', text);
   const addVoice = (id: string, name: string) => {
@@ -72,7 +77,7 @@ function fakeDiscord() {
       guildId: 'guild', user: { id: user }, channel: text, deferred: false, replied: false, isRepliable: () => true,
       isChatInputCommand: () => kind === 'command', isMessageComponent: () => kind === 'button' || kind === 'select',
       isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select',
-      reply: note('reply'), editReply: note('editReply'), followUp: note('followUp'), showModal: note('modal'),
+      reply: note('reply'), editReply: note('editReply'), followUp: note('followUp'), showModal: note('modal'), update: note('update'),
       deferReply: async () => void (interaction.deferred = true),
       deferUpdate: async () => void answers.push({ type: 'nothing' }),
       ...over,
@@ -110,8 +115,10 @@ afterEach(() => bot.stop());
 
 const press = (user: string, lobbyId: string, action: string, arg = '') => discord.interact(user, 'button', { customId: `tm|${lobbyId}|${action}|${arg}` });
 const type = (user: string, customId: string, riotId: string) => discord.interact(user, 'modal', { customId, fields: { getTextInputValue: () => riotId } });
+const choose = (user: string, customId: string, value: string) => discord.interact(user, 'select', { customId, values: [value] });
 const command = (user: string, commandName: string, options: Record<string, string> = {}) =>
-  discord.interact(user, 'command', { commandName, options: { getString: (n: string) => options[n] ?? null, getInteger: () => null, getUser: () => null } });
+  discord.interact(user, 'command', { commandName, options: { getString: (n: string) => options[n] ?? null, getInteger: () => null, getUser: (n: string) => (options[n] ? { id: options[n] } : null) } });
+const labels = (answer: any): string[] => answer.components.flatMap((row: any) => row.components.map((c: any) => c.label ?? c.placeholder));
 const shown = (message: Sent) => JSON.stringify(message.edits.at(-1) ?? message.body);
 
 describe('someone who has only ever used Discord', () => {
@@ -154,6 +161,204 @@ describe('someone who has only ever used Discord', () => {
     await app.linkRiot(YOU, 'Mika#NA1');
     expect(app.fillFromVoice(lobby.id, { id: 'kai', admin: false })).toBe(1);
     expect(app.lobby(lobby.id).members).toEqual(['kai', YOU]); // Not the friend who only came to talk.
+  });
+});
+
+/** Discord refuses a whole message over any of these. */
+function expectAllowed(message: any) {
+  expect((message.content ?? '').length).toBeLessThanOrEqual(2000);
+  expect(message.components.length).toBeLessThanOrEqual(5);
+  const ids: string[] = [];
+  for (const row of message.components) {
+    expect(row.components.length).toBeGreaterThan(0);
+    expect(row.components.length).toBeLessThanOrEqual(5);
+    for (const c of row.components) {
+      if (c.custom_id) ids.push(c.custom_id);
+      expect((c.custom_id ?? '').length).toBeLessThanOrEqual(100);
+      if (c.label) expect(c.label.length).toBeLessThanOrEqual(80);
+      if (c.options) {
+        expect(c.options.length).toBeGreaterThan(0);
+        expect(c.options.length).toBeLessThanOrEqual(25);
+        expect(new Set(c.options.map((o: any) => o.value)).size).toBe(c.options.length);
+        for (const option of c.options) expect(option.description?.length ?? 1).toBeGreaterThan(0);
+      }
+    }
+  }
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const embed of message.embeds ?? []) {
+    expect((embed.fields ?? []).length).toBeLessThanOrEqual(25);
+    for (const field of embed.fields ?? []) {
+      expect(field.value.length).toBeGreaterThan(0);
+      expect(field.value.length).toBeLessThanOrEqual(1024);
+    }
+  }
+}
+
+describe('a night run from Discord', () => {
+  const as = (id: string) => ({ id, admin: false });
+  /** Mika hosts with nine pretend players, and is a captain. */
+  const started = async (settings: Partial<LobbySettings> = {}) => {
+    const before = discord.messages.length;
+    app.seen({ id: YOU, name: 'Mika', avatar: null });
+    store.setSeed(YOU, 'valorant', 2000);
+    const lobby = app.create(YOU, settings);
+    await vi.waitFor(() => expect(discord.messages.length).toBeGreaterThan(before));
+    for (const f of FRIENDS.slice(0, 9)) app.act(lobby.id, as(f.id), { type: 'join' });
+    return app.act(lobby.id, as(YOU), { type: 'start' });
+  };
+  const live = async () => {
+    let lobby = await started({ mapMethod: 'random' });
+    while (lobby.status === 'drafting') lobby = app.act(lobby.id, as(lobby.captains![turnOf(lobby)!]), { type: 'pick', playerId: undrafted(lobby)[0]! });
+    return lobby;
+  };
+  const standing = () => discord.messages.filter((m) => !m.deleted);
+
+  it('tags people who want it when a lobby opens, and when the host asks', async () => {
+    const first = app.create('kai');
+    await vi.waitFor(() => expect(discord.messages).toHaveLength(1));
+    expect((await press(FRIEND, first.id, 'pings')).content).toContain("You'll get tagged");
+    app.act(first.id, as('kai'), { type: 'cancel' });
+    expect(discord.messages).toHaveLength(1);
+
+    const answer = await command(YOU, 'tenmans');
+    expect(answer.content).toMatch(/^Your lobby is open/);
+    const lobby = app.lobbyOf(YOU)!;
+    expect(discord.messages.at(-1)!.body).toMatchObject({ content: `<@${FRIEND}> Mika opened a 10-man lobby. 9 more needed.`, allowedMentions: { users: [FRIEND] } });
+    expect((await press(YOU, lobby.id, 'call')).content).toContain('You can ask again in 5 min');
+    expect((await press(FRIEND, lobby.id, 'call')).content).toBe('Only the host can do that.');
+    (app as any).called.clear();
+    expect((await press(YOU, lobby.id, 'call')).content).toBe('Asked, and tagged 1 person.');
+    expect(discord.messages.at(-1)!.body.content).toContain('9 more needed');
+
+    expect((await press(FRIEND, lobby.id, 'pings')).content).toContain("won't get tagged");
+    (app as any).called.clear();
+    expect((await press(YOU, lobby.id, 'call')).content).toContain('Nobody has tags turned on yet');
+  });
+
+  it('catches up when things happened before the lobby message was posted', async () => {
+    for (const end of ['join', 'cancel'] as const) {
+      const lobby = app.create('kai');
+      app.act(lobby.id, as(end === 'join' ? 'rhea' : 'kai'), { type: end });
+      await vi.waitFor(() => expect(shown(discord.messages.at(-1)!)).toContain(end === 'join' ? 'Rhea' : 'Lobby cancelled'), 3000);
+      if (end === 'join') app.act(lobby.id, as('kai'), { type: 'cancel' });
+    }
+  });
+
+  it("tags a captain when it's their turn, and cleans up after", async () => {
+    let lobby = await started();
+    await vi.waitFor(() => expect(shown(discord.messages.at(-1)!)).toContain('The draft is starting'));
+    const you = lobby.captains!.indexOf(YOU);
+    expect(you).toBe(1); // The higher-rated captain picks second.
+    const turns = () => standing().filter((m) => String(m.body.content).includes('Your turn'));
+    expect(turns()).toHaveLength(0);
+    lobby = app.act(lobby.id, as(lobby.captains![0]), { type: 'pick', playerId: undrafted(lobby)[0]! });
+    await vi.waitFor(() => expect(turns()).toHaveLength(1));
+    expect(turns()[0]!.body.content).toMatch(new RegExp(`^<@${YOU}> Your turn: pick a player\\. Time runs out <t:\\d+:R>\\.$`));
+    lobby = app.act(lobby.id, as(YOU), { type: 'pick', playerId: undrafted(lobby)[0]! });
+    expect(turnOf(lobby)).toBe(1); // Two picks in a row: one tag is enough.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(turns()).toHaveLength(1);
+    lobby = app.act(lobby.id, as(YOU), { type: 'pick', playerId: undrafted(lobby)[0]! });
+    await vi.waitFor(() => expect(turns()).toHaveLength(0));
+    while (lobby.status === 'drafting') lobby = app.act(lobby.id, as(lobby.captains![turnOf(lobby)!]), { type: 'pick', playerId: undrafted(lobby)[0]! });
+    await vi.waitFor(() => expect(turns().map((m) => m.body.content).join()).toContain('ban a map'));
+    app.act(lobby.id, as(YOU), { type: 'cancel' });
+    await vi.waitFor(() => expect(turns()).toHaveLength(0));
+  });
+
+  it('swaps a player from the host tools, and moves the stand-in to the right channel', async () => {
+    discord.sitIn(YOU, LOUNGE);
+    discord.sitIn(FRIEND, LOUNGE);
+    const lobby = await live();
+    await vi.waitFor(() => expect(discord.voice.get(YOU)!.channelId).not.toBe(LOUNGE));
+    await vi.waitFor(() => expect(shown(discord.messages[0]!)).toContain('Host tools'), 3000);
+    expect((await press(FRIEND, lobby.id, 'host')).content).toBe('Only the host can do that.');
+
+    const menu = await press(YOU, lobby.id, 'host');
+    expect(menu).toMatchObject({ type: 'reply', flags: 64 });
+    expect(labels(menu)).toEqual(['Swap a player', 'Back to the lobby', 'Cancel the lobby']);
+    const leaving = await press(YOU, lobby.id, 'swap');
+    const out = lobby.teams[lobby.teams[0].includes(YOU) ? 1 : 0][2]!;
+    expect(leaving.components[0].components[0].options).toHaveLength(10);
+    const coming = await choose(YOU, leaving.components[0].components[0].custom_id, out);
+    for (const message of [menu, leaving, coming]) expectAllowed(message);
+    // In voice, so they're at the top, even though they have never played.
+    expect(coming.components[0].components[0].options[0]).toMatchObject({ label: 'Jules', value: FRIEND, description: 'In voice · 1000 Elo' });
+    const done = await choose(YOU, coming.components[0].components[0].custom_id, FRIEND);
+    expect(done).toMatchObject({ type: 'update', components: [] });
+    const team = app.lobby(lobby.id).teams.findIndex((ids) => ids.includes(FRIEND));
+    expect(team).toBe(lobby.teams.findIndex((ids) => ids.includes(out)));
+    await vi.waitFor(() => expect(discord.messages.at(-1)!.body.content).toMatch(new RegExp(`^<@${FRIEND}> you take \\w+'s place on Team `)));
+    await vi.waitFor(() => expect(discord.channels.get(discord.voice.get(FRIEND)!.channelId!).name).toMatch(/^Team /));
+    expect(discord.voice.get(FRIEND)!.channelId).not.toBe(discord.voice.get(YOU)!.channelId);
+  });
+
+  it('starts over or cancels from the host tools', async () => {
+    const lobby = await started();
+    expect((await press(YOU, lobby.id, 'hostreset')).content).toContain('back in the lobby');
+    expect(app.lobby(lobby.id)).toMatchObject({ status: 'open', teams: [[], []] });
+    expect((await press(FRIEND, lobby.id, 'hostcancel')).content).toBe('Only the host can do that.');
+    expect((await press(YOU, lobby.id, 'hostcancel')).content).toContain('cancelled');
+    expect(app.activeLobbies()).toEqual([]);
+  });
+
+  it('takes predictions while they are open, and says who called it', async () => {
+    const lobby = await live();
+    const you = lobby.teams[0].includes(YOU) ? 0 : 1;
+    await vi.waitFor(() => expect(shown(discord.messages[0]!)).toContain('Team Mika wins, pays'), 3000);
+    expect((await press(YOU, lobby.id, 'bet', `${you}:${lobby.matchId}`)).content).toContain("You're playing in this one");
+    const menu = await press(FRIEND, lobby.id, 'bet', `${you}:${lobby.matchId}`);
+    expectAllowed(menu);
+    expect(menu.content).toContain('You have **1,000 points**');
+    expect(labels(menu)).toEqual(['50', '100', '250', '500', 'All 1,000']);
+    const placed = await discord.interact(FRIEND, 'button', { customId: menu.components[0].components[2].custom_id });
+    expect(placed).toMatchObject({ type: 'update', components: [] });
+    expect(placed.content).toMatch(/^\*\*250\*\* on \*\*Team Mika\*\*\. You get \d+ back/);
+    await vi.waitFor(() => expect(shown(discord.messages[0]!)).toContain(`<@${FRIEND}> 250`), 3000);
+    const again = await press(FRIEND, lobby.id, 'bet', `${1 - you}:${lobby.matchId}`);
+    expect(again.content).toContain('You have 250 on Team Mika. This replaces it.');
+    expect(labels(again).at(-1)).toBe('All 1,000');
+    await discord.interact(FRIEND, 'button', { customId: again.components[0].components[4].custom_id });
+    expect(app.bets(lobby.matchId!)).toMatchObject([{ playerId: FRIEND, team: 1 - you, stake: 1000 }]);
+
+    app.act(lobby.id, as(lobby.captains![0]), { type: 'report', score: you === 0 ? [13, 4] : [4, 13] });
+    app.act(lobby.id, as(lobby.captains![1]), { type: 'confirm' });
+    await vi.waitFor(() => expect(discord.messages.map(shown).join()).toContain(`Wrong: <@${FRIEND}> **-1000**`));
+    const board = await command(FRIEND, 'predictions');
+    expect(board.embeds[0]).toMatchObject({ description: expect.stringContaining('**100** 0 right, 1 wrong'), footer: { text: 'You have 100 points' } });
+    expect((await press(FRIEND, lobby.id, 'bet', `0:${lobby.matchId}`)).content).toBe('This lobby is closed.');
+  });
+
+  it('shows two people next to each other', async () => {
+    const answer = await command(YOU, 'versus', { player: FRIEND });
+    expect(answer.content).toBe("One of them hasn't used Tenmans yet.");
+    await press(FRIEND, 'x', 'pings');
+    expect((await command(YOU, 'versus', { player: FRIEND })).embeds[0]).toMatchObject({ title: 'Mika 0–0 Jules', description: "They haven't played against each other yet." });
+    expect((await command(YOU, 'versus', { player: YOU })).content).toBe('Pick two different players.');
+  });
+
+  it('posts the night recap where they played, and replaces it if they play on', async () => {
+    const night = (matches: number[]) => {
+      const games = matches.map((id) => store.match(id)!);
+      app.emit('night', { matches: games, awards: awards(games, 'night') });
+    };
+    for (let i = 0; i < 2; i++) {
+      const lobby = await live();
+      app.act(lobby.id, as(lobby.captains![0]), { type: 'report', score: [13, 4] });
+      app.act(lobby.id, as(lobby.captains![1]), { type: 'confirm' });
+    }
+    const recaps = () => standing().filter((m) => shown(m).includes('Night recap'));
+    night([1]);
+    await vi.waitFor(() => expect(recaps()).toHaveLength(1));
+    await vi.waitFor(() => expect(store.setting('recapMessage')).not.toBeNull());
+    night([1, 2]);
+    await vi.waitFor(() => expect(recaps().map(shown).join()).toContain('Night recap: 2 games'));
+    expect(recaps()).toHaveLength(1);
+    expectAllowed(recaps()[0]!.body);
+    expect(shown(recaps()[0]!)).toContain('https://example.test/nights/1');
+    app.emit('act', { id: 'a', name: 'V26 Act VI', start: 0, end: 1 }, store.ladder('valorant', 0, Date.now() + 1), awards([store.match(1)!], 'act'));
+    await vi.waitFor(() => expect(standing().map(shown).join()).toContain('V26 Act VI is over'));
+    expectAllowed(standing().at(-1)!.body);
   });
 });
 
@@ -203,6 +408,7 @@ describe('test mode', () => {
       await vi.waitFor(() => expect(discord.messages.map(shown).join()).toMatch(/wins 1[34]-/), 3000);
 
       const everything = JSON.stringify(discord.messages);
+      for (const message of discord.messages) for (const body of [message.body, ...message.edits]) if (body.components) expectAllowed(body);
       const mentioned = new Set([...everything.matchAll(/<@([^>]+)>/g)].map((m) => m[1]));
       expect([...mentioned].sort()).toEqual([YOU, FRIEND]);
       for (const message of discord.messages) for (const id of message.body.allowedMentions?.users ?? []) expect(real(id)).toBe(true);

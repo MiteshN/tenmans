@@ -2,6 +2,7 @@
 
 import type { Act, Lobby, MatchSummary, PlayedAgents, Role } from '../shared/types.ts';
 import type { Actor, App } from './app.ts';
+import { STAKES } from './core/bets.ts';
 import { seedElo, winChance } from './core/elo.ts';
 import { LOBBY_SIZE, mapStep, remainingMaps, turnOf, undrafted } from './core/lobby.ts';
 import type { Store } from './db.ts';
@@ -199,6 +200,16 @@ export function runFriends(app: App, real: (id: string) => boolean, gameMs: numb
   }, 200);
 }
 
+/** One of the friends who isn't playing predicts the game. */
+function watch(app: App, match: MatchSummary, real: (id: string) => boolean) {
+  if (app.betsUntil(match.id)! < Date.now()) return;
+  const done = new Set(app.bets(match.id).map((bet) => bet.playerId));
+  const watching = FRIENDS.filter((f) => !real(f.id) && !done.has(f.id) && !app.lobbyOf(f.id) && app.store.player(f.id));
+  const stake = STAKES[Math.floor(Math.random() * 3)]!;
+  const fan = watching[Math.floor(Math.random() * watching.length)];
+  if (fan && app.points(fan.id).free >= stake) app.bet(match.id, fan.id, Math.random() < match.winChance ? 0 : 1, stake);
+}
+
 export function step(app: App, lobby: Lobby, real: (id: string) => boolean, gameMs: number) {
   const as = (id: string): Actor => ({ id, admin: false });
   const turn = turnOf(lobby);
@@ -244,6 +255,7 @@ export function step(app: App, lobby: Lobby, real: (id: string) => boolean, game
       }
       const match: MatchSummary | null = lobby.matchId ? app.store.match(lobby.matchId) : null;
       if (match && Date.now() - match.startedAt > gameMs) void app.checkMatches(match.id);
+      else if (match) watch(app, match, real);
       return;
     }
   }

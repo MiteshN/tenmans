@@ -1,8 +1,9 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { App } from './app.ts';
+import { Backups } from './backup.ts';
 import { loadConfig } from './config.ts';
-import { Store } from './db.ts';
+import { backupsOf, Store } from './db.ts';
 import { DiscordBot } from './discord/bot.ts';
 import { Auth } from './http/auth.ts';
 import { Media } from './http/media.ts';
@@ -19,7 +20,9 @@ async function main() {
   const config = loadConfig();
   if (TEST) config.dataDir = join(config.dataDir, 'test');
   mkdirSync(config.dataDir, { recursive: true });
-  const store = new Store(join(config.dataDir, 'tenmans.db'));
+  const database = join(config.dataDir, 'tenmans.db');
+  const store = new Store(database);
+  const backups = new Backups(store, backupsOf(database));
   const pretend = TEST ? await import('./pretend.ts') : null;
   const pretendStats = pretend && new pretend.PretendStats(TEST_GAME_MS, () => config.henrikKey);
   const stats = pretendStats ?? (config.henrikKey ? new HenrikStats(config.henrikKey) : noStats);
@@ -41,9 +44,10 @@ async function main() {
     publicUrl: config.publicUrl,
   });
   const media = new Media(join(config.dataDir, 'media'), content);
-  const server = await createServer({ app, community: bot, auth, media, demo: false, logger: true });
+  const server = await createServer({ app, community: bot, auth, media, backups, demo: false, logger: true });
   await server.listen({ port: config.port, host: '0.0.0.0' });
   app.start();
+  backups.start();
   if (pretend) {
     const made = new Set(pretend.FRIENDS.map((friend) => friend.id));
     pretend.runFriends(app, (id) => !made.has(id), TEST_GAME_MS);
@@ -55,6 +59,7 @@ async function main() {
     if (stopping) return;
     stopping = true;
     app.stop();
+    backups.stop();
     await Promise.allSettled([server.close(), bot.stop()]);
     store.close();
     process.exit(0);
