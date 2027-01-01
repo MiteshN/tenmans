@@ -1,25 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import type { Role } from '../../../shared/types.ts';
 import { api, useTitle } from '../lib.ts';
 import { useBoot, usePlayer, useStore } from '../store.ts';
 import { Button, RankIcon } from '../ui.tsx';
-
-export const ROLES: Role[] = ['Duelist', 'Initiator', 'Controller', 'Sentinel'];
-
-export function RolePicker({ roles, onChange }: { roles: Role[]; onChange: (roles: Role[]) => void }) {
-  return (
-    <div className="chips" role="group" aria-label="Roles you play">
-      {ROLES.map((role) => {
-        const on = roles.includes(role);
-        return (
-          <button key={role} type="button" className="chip" aria-pressed={on} onClick={() => onChange(on ? roles.filter((r) => r !== role) : [...roles, role])}>
-            {role}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /** Links a Riot ID. Used on first login and from your own profile. */
 export function RiotForm({ onLinked, submit = 'Find my rank' }: { onLinked: () => void; submit?: string }) {
@@ -56,13 +38,8 @@ export function Onboarding() {
   const { me } = useBoot();
   const load = useStore((s) => s.load);
   const player = usePlayer(me.id);
-  const [roles, setRoles] = useState<Role[]>([]);
   const [linked, setLinked] = useState(false);
 
-  const finish = async () => {
-    await api('/me', { method: 'PATCH', body: { roles } }).catch(() => {});
-    await load();
-  };
   const skip = () => {
     sessionStorage.setItem('skip-riot', '1');
     void load();
@@ -81,10 +58,8 @@ export function Onboarding() {
               </p>
             </div>
           </div>
-          <h2>What do you play?</h2>
-          <p>Teams get balanced so one side isn't left without a controller. Pick as many as you like.</p>
-          <RolePicker roles={roles} onChange={setRoles} />
-          <Button tone="primary" className="btn-big" onClick={finish}>{roles.length > 0 ? 'Done' : 'I play anything'}</Button>
+          <p>Your agents and roles come from your ranked games too, so teams get balanced on what you really play. You can add other roles on your profile.</p>
+          <Button tone="primary" className="btn-big" onClick={() => void load()}>Done</Button>
         </section>
       ) : (
         <section>

@@ -7,7 +7,7 @@ import { api, attempt, fixed, percent, useApi, useTitle } from '../lib.ts';
 import { useBoot, useGameArt, usePlayer, useStore } from '../store.ts';
 import { AgentArt, AgentIcon, Avatar, BigName, Button, ConfirmButton, Form, Notice, RankIcon } from '../ui.tsx';
 import { MatchList } from './Matches.tsx';
-import { RiotForm, RolePicker } from './Onboarding.tsx';
+import { RiotForm } from './Onboarding.tsx';
 
 export function PlayerPage() {
   const { id } = useParams();
@@ -146,6 +146,32 @@ function Mates({ title, people, against = false }: { title: string; people: Prof
   );
 }
 
+const ROLES: Role[] = ['Duelist', 'Initiator', 'Controller', 'Sentinel'];
+
+/** What they play counts by itself. They can only add to it. */
+function RolePicker({ card, onChange }: { card: PlayerCard; onChange: (added: Role[]) => void }) {
+  const { playedRoles, roles, played } = card;
+  const added = roles.filter((role) => !playedRoles.includes(role));
+  const others = ROLES.filter((role) => !playedRoles.includes(role));
+  const source = played ? `${played.queue} games` : '10-mans';
+  return (
+    <>
+      {playedRoles.length > 0 ? (
+        <p><strong>{playedRoles.join(', ')}</strong>, from your {source}.{others.length > 0 && " Add any others you're happy to play."}</p>
+      ) : (
+        <p>{card.riot ? 'Nothing from your ranked games yet.' : 'These come from your ranked games once you link a Riot ID.'} Add any others you're happy to play.</p>
+      )}
+      <div className="chips" role="group" aria-label="Other roles you're happy to play">
+        {others.map((role) => {
+          const on = added.includes(role);
+          return <button key={role} type="button" className="chip" aria-pressed={on} onClick={() => onChange(on ? added.filter((r) => r !== role) : [...added, role])}>{role}</button>;
+        })}
+      </div>
+      <p className="muted">Auto-balance uses these so one team isn't left without a controller, for example.</p>
+    </>
+  );
+}
+
 function EditProfile({ card }: { card: PlayerCard }) {
   const { agents, statsEnabled } = useBoot();
   const load = useStore((s) => s.load);
@@ -167,7 +193,7 @@ function EditProfile({ card }: { card: PlayerCard }) {
       <div className="edit-body">
         <div>
           <h3>Roles</h3>
-          <RolePicker roles={card.roles} onChange={(roles) => save({ roles })} />
+          <RolePicker card={card} onChange={(roles) => save({ roles })} />
         </div>
         <div>
           <h3><label htmlFor="agent">Agent on your card</label></h3>

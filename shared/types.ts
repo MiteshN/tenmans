@@ -155,9 +155,11 @@ export type PlayerCard = {
   kd: number | null;
   /** Games where they were the best of all ten. */
   mvps: number;
-  /** The roles they say they play. */
+  /** The roles they really play: in Valorant this act, else in 10-mans. Most played first. */
+  playedRoles: Role[];
+  /** Every role that counts for them: the ones they play, then the ones they added themselves. */
   roles: Role[];
-  /** The role they actually play most: in Valorant this act, else in 10-mans, else the first one they chose. */
+  /** The first of those. */
   position: Role | null;
   /** Their top agents in Valorant, and in 10-mans. */
   played: PlayedAgents | null;

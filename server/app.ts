@@ -26,6 +26,7 @@ import { BETTING_MS, checkBet, predictors, START_POINTS, toBet } from './core/be
 import { seedElo } from './core/elo.ts';
 import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LOBBY_SIZE, LobbyError, plays, swapPlayer, type Context } from './core/lobby.ts';
 import { awards, nights } from './core/recap.ts';
+import { rolesPlayed } from './core/roles.ts';
 import type { Choices, LineStats, Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
 import { parseRiotId, StatsError, tierName, type ExternalMatch, type StatsProvider } from './stats/provider.ts';
@@ -114,12 +115,18 @@ export class App extends EventEmitter<AppEvents> {
 
   players(): PlayerCard[] {
     const roleOf = new Map(this.content.agents.map((agent) => [agent.id, agent.role]));
-    return this.store.cards(GAME, this.voice).map((card) => ({
-      ...card,
-      position: mostPlayedRole(card.played?.agents ?? card.customAgents, roleOf) ?? card.roles[0] ?? null,
-      played: card.played && { ...card.played, agents: card.played.agents.slice(0, CARD_AGENTS) },
-      customAgents: card.customAgents.slice(0, CARD_AGENTS),
-    }));
+    return this.store.cards(GAME, this.voice).map((card) => {
+      const playedRoles = rolesPlayed(card.played?.agents ?? card.customAgents, roleOf);
+      const roles = [...new Set([...playedRoles, ...card.roles])];
+      return {
+        ...card,
+        playedRoles,
+        roles,
+        position: roles[0] ?? null,
+        played: card.played && { ...card.played, agents: card.played.agents.slice(0, CARD_AGENTS) },
+        customAgents: card.customAgents.slice(0, CARD_AGENTS),
+      };
+    });
   }
 
   /** Makes sure a Discord member exists here and has their current name. */
@@ -360,13 +367,16 @@ export class App extends EventEmitter<AppEvents> {
   }
 
   private context(actor: Actor): Context {
+    // Only worked out when teams get made.
+    let roles: Map<string, Role[]> | null = null;
     return {
       actorId: actor.id,
       isAdmin: actor.admin,
       now: Date.now(),
       player: (id) => {
         const player = this.store.player(id);
-        return { id, elo: this.store.rating(id, GAME).elo, roles: player?.roles ?? [], prefer: player?.prefer, avoid: player?.avoid };
+        roles ??= new Map(this.players().map((card) => [card.id, card.roles]));
+        return { id, elo: this.store.rating(id, GAME).elo, roles: roles.get(id) ?? [], prefer: player?.prefer, avoid: player?.avoid };
       },
       mapPool: this.content.pool().maps,
       lastMap: this.store.lastMap(GAME),
@@ -647,15 +657,6 @@ export class App extends EventEmitter<AppEvents> {
       console.warn(`Could not look up the agents of ${this.store.player(next.playerId)?.name}:`, (error as Error).message);
     }
   }
-}
-
-function mostPlayedRole(agents: { agent: string; games: number }[], roleOf: Map<string, Role>): Role | null {
-  const games = new Map<Role, number>();
-  for (const { agent, games: n } of agents) {
-    const role = roleOf.get(agent);
-    if (role) games.set(role, (games.get(role) ?? 0) + n);
-  }
-  return [...games].sort(([, a], [, b]) => b - a)[0]?.[0] ?? null;
 }
 
 export function wonBy(match: MatchSummary, team: TeamIndex): boolean {

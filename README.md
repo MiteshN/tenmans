@@ -54,6 +54,14 @@ To show it to someone on the same Wi-Fi, run `npm run demo:lan` instead. It prin
 - The next map starts when a result comes in. The series ends once a team has won enough maps.
 - Every map counts for Elo as its own game. If a series gets cancelled, the maps already played still count.
 
+### How teams get balanced
+
+Auto-balance scores all 126 ways to split ten players and lets everyone vote between the three fairest. What counts:
+
+- **Average Elo** of both teams, above all.
+- **Spread of skill**, at a quarter of that, so two stars and three beginners don't meet five average players.
+- **Roles**: 6 points for each role a team is missing that somebody in the lobby plays. Roles come from what people play in ranked: every role that makes up at least a quarter of their games. People can add others on their profile.
+
 ### Prefer and avoid
 
 Auto-balance looks for the fairest split first. Any split within 15 Elo of it counts as about as fair, which moves the odds by about 2%. Among those, the ones that follow the most prefer and avoid picks go first. In a draft they only inform the captains. Everyone can see everyone's picks.

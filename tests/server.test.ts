@@ -405,6 +405,31 @@ describe('what people play', () => {
     vi.unstubAllGlobals();
   });
 
+  it('balances teams on the roles people play, without anyone setting them', () => {
+    const content = app.content as unknown as { content: { agents: { id: string; name: string; role: string }[] } };
+    content.content.agents = [{ id: 'jett', name: 'Jett', role: 'Duelist' }, { id: 'omen', name: 'Omen', role: 'Controller' }, { id: 'sage', name: 'Sage', role: 'Sentinel' }];
+    link();
+    const plays = (id: string, games: Record<string, number>) => {
+      const agents = Object.entries(games).map(([agent, n]) => ({ agent, games: n, wins: 0, acs: 200, kd: 1 }));
+      store.saveAgents('valorant', `u-${id}`, 1, { queue: 'ranked', act: null, games: 10, agents, maps: [] });
+    };
+    ids.forEach((id, i) => plays(id, i < 2 ? { omen: 10 } : { jett: 10 }));
+    const teams = () => {
+      const lobby = app.create('p0', { mode: 'balanced' });
+      for (const id of ids.slice(1)) app.act(lobby.id, { id, admin: false }, { type: 'join' });
+      app.act(lobby.id, { id: 'p0', admin: false }, { type: 'start' });
+      const { options } = app.lobby(lobby.id);
+      app.act(lobby.id, { id: 'p0', admin: false }, { type: 'cancel' });
+      return options[0]!.teams;
+    };
+    expect(teams()[0].filter((id) => id === 'p0' || id === 'p1')).toHaveLength(1);
+
+    // What they add themselves comes on top, and never hides what they play.
+    app.setChoices('p0', { roles: ['Sentinel', 'Controller'] });
+    plays('p0', { jett: 6, omen: 4 });
+    expect(app.players().find((p) => p.id === 'p0')).toMatchObject({ playedRoles: ['Duelist', 'Controller'], roles: ['Duelist', 'Controller', 'Sentinel'], position: 'Duelist' });
+  });
+
   it('counts wins per map over six months, and lets nobody count for too much', () => {
     const DAY = 24 * 60 * 60_000;
     const now = 1000 * DAY;

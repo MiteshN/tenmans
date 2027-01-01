@@ -288,7 +288,7 @@ export class Store {
   }
 
   /** Everything about a player except their position, which needs to know each agent's role. */
-  cards(game: GameId, voice: Set<string>): Omit<PlayerCard, 'position'>[] {
+  cards(game: GameId, voice: Set<string>): Omit<PlayerCard, 'position' | 'playedRoles'>[] {
     const form = new Map<string, boolean[]>();
     const recent = this.all(
       `SELECT player_id, won FROM (

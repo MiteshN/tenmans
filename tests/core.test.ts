@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fairTeams, unfairness, WISH_ROOM, type BalancePlayer } from '../server/core/balance.ts';
+import { rolesPlayed } from '../server/core/roles.ts';
 import { eloChanges, performanceByPlayer, seedElo, winChance, type RatedLine } from '../server/core/elo.ts';
 import {
   applyAction,
@@ -18,7 +19,7 @@ import {
   undrafted,
   type Context,
 } from '../server/core/lobby.ts';
-import type { Lobby, LobbyAction } from '../shared/types.ts';
+import type { Lobby, LobbyAction, Role } from '../shared/types.ts';
 
 const POOL = ['Abyss', 'Bind', 'Corrode', 'Haven', 'Lotus', 'Summit', 'Sunset'];
 const elos: Record<string, number> = { p0: 1000, p1: 1400, p2: 1350, p3: 1200, p4: 1150, p5: 1100, p6: 1050, p7: 980, p8: 900, p9: 820 };
@@ -100,6 +101,16 @@ describe('balancing', () => {
       expect(option.teams[0]).toHaveLength(5);
     }
     expect(new Set(options.map((o) => [...o.teams[0]].sort().join())).size).toBe(3);
+  });
+
+  it('counts a role from a quarter of the games, most played first', () => {
+    const roleOf = new Map<string, Role>([['jett', 'Duelist'], ['raze', 'Duelist'], ['sova', 'Initiator'], ['omen', 'Controller'], ['sage', 'Sentinel']]);
+    const play = (games: Record<string, number>) => rolesPlayed(Object.entries(games).map(([agent, n]) => ({ agent, games: n })), roleOf);
+    expect(play({ sova: 25, jett: 30, raze: 21, omen: 24 })).toEqual(['Duelist', 'Initiator']);
+    expect(play({ jett: 5, sova: 5, omen: 5, sage: 5 })).toHaveLength(4);
+    // An agent the site doesn't know yet doesn't count against the others.
+    expect(play({ brandnew: 90, sage: 10 })).toEqual(['Sentinel']);
+    expect(play({})).toEqual([]);
   });
 
   it('spreads scarce roles across the teams', () => {
