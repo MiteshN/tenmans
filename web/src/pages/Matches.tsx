@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { plays } from '../../../server/core/lobby.ts';
-import type { Bet, Lobby, MatchLine, MatchSummary, TeamIndex } from '../../../shared/types.ts';
+import type { Bet, Lobby, MatchDetail, MatchLine, MatchSummary, TeamIndex } from '../../../shared/types.ts';
+import { DuelGrid } from '../Duels.tsx';
 import { api, attempt, fixed, formatTime, nightOf, useApi, useTitle, winnerOf } from '../lib.ts';
 import { ScoreForm } from '../room/Live.tsx';
 import { seriesLine, SeriesTiles } from '../Series.tsx';
@@ -131,7 +132,7 @@ export function MatchPage() {
   const navigate = useNavigate();
   const change = useStore((s) => s.match?.seq);
   const busy = useStore((s) => s.lobbies.some((lobby) => lobby.members.includes(me.id)));
-  const { data: match, error } = useApi<MatchSummary>(`/matches/${id}`, change);
+  const { data: match, error } = useApi<MatchDetail>(`/matches/${id}`, change);
   const [fixing, setFixing] = useState(false);
   const [swapping, setSwapping] = useState(false);
   const players = useStore((s) => s.players);
@@ -187,6 +188,7 @@ export function MatchPage() {
           <p key={line.playerId} className="banner"><strong>{line.name}</strong>'s linked account wasn't in this game, but <strong>{line.playedAs}</strong> was. If that was someone else, {me.admin ? 'use "Fix who played" below' : 'ask an admin to fix it'}.</p>
         ))}
         {([0, 1] as TeamIndex[]).map((team) => <Scoreboard key={team} match={match} team={team} />)}
+        <DuelGrid match={match} />
         {winner !== null && match.status === 'done' && <Calls matchId={match.id} winner={winner} change={change} />}
         <div className="actions">
           {match.status === 'done' && played && !busy && <Button tone="primary" className="btn-big" onClick={again}>Play again with these ten</Button>}
@@ -214,6 +216,7 @@ export function MatchPage() {
 
 function Scoreboard({ match, team }: { match: MatchSummary; team: TeamIndex }) {
   const lines = match.lines.filter((line) => line.team === team);
+  const counted = match.lines.some((line) => line.clutches !== null);
   const stat = (line: MatchLine, key: 'acs' | 'kills' | 'deaths' | 'assists' | 'adr' | 'firstKills') => <td className="num">{fixed(line[key])}</td>;
   return (
     <div className="table-scroll">
@@ -230,6 +233,7 @@ function Scoreboard({ match, team }: { match: MatchSummary; team: TeamIndex }) {
             <th scope="col"><abbr title="Damage per round">ADR</abbr></th>
             <th scope="col"><abbr title="Headshot percentage">HS</abbr></th>
             <th scope="col"><abbr title="First kills">FK</abbr></th>
+            {counted && <th scope="col"><abbr title="Rounds won as the last one standing, and how many were left">Clutch</abbr></th>}
           </tr>
         </thead>
         <tbody>
@@ -238,9 +242,12 @@ function Scoreboard({ match, team }: { match: MatchSummary; team: TeamIndex }) {
               <th scope="row" className="left">
                 <PlayerLink id={line.playerId}>
                   {line.agent ? <AgentIcon agent={line.agent} /> : <Avatar player={line} size={34} />}
-                  <strong>{line.name}</strong>
-                  {line.playerId === match.mvp && <span className="tag tag-mvp">MVP</span>}
-                  {line.captain && <span className="tag tag-quiet">Captain</span>}
+                  <span className="name-tags">
+                    <strong>{line.name}</strong>
+                    {line.playerId === match.mvp && <span className="tag tag-mvp">MVP</span>}
+                    {line.aces !== null && line.aces > 0 && <span className="tag">{line.aces === 1 ? 'Ace' : `${line.aces} aces`}</span>}
+                    {line.captain && <span className="tag tag-quiet">Captain</span>}
+                  </span>
                 </PlayerLink>
               </th>
               <td className="num">{match.status === 'done' ? <><Delta value={line.eloDelta} /> <span className="muted">{line.eloBefore + line.eloDelta}</span></> : '–'}</td>
@@ -251,6 +258,7 @@ function Scoreboard({ match, team }: { match: MatchSummary; team: TeamIndex }) {
               {stat(line, 'adr')}
               <td className="num">{line.hs === null ? '–' : `${Math.round(line.hs * 100)}%`}</td>
               {stat(line, 'firstKills')}
+              {counted && <td className="num">{line.clutches?.length ? <>1v{line.clutches[0]}{line.clutches.length > 1 && <span className="muted"> +{line.clutches.length - 1}</span>}</> : '–'}</td>}
             </tr>
           ))}
         </tbody>

@@ -423,7 +423,8 @@ export function predictorsMessage(board: Predictor[], mine: { points: number; fr
 export function versusMessage({ players: [a, b], against, together, matches }: Versus, siteUrl: string): Message {
   const [x, y] = against;
   const played = x.wins + y.wins;
-  const stats = (side: Versus['against'][number]) => (side.acs === null ? 'No scoreboards yet' : `${Math.round(side.acs)} ACS\n${side.kd!.toFixed(2)} K/D`);
+  const stats = (side: Versus['against'][number], other: PlayerCard) =>
+    side.acs === null ? 'No scoreboards yet' : `${side.kills === null ? '' : `Killed ${other.name} ${side.kills}×\n`}${Math.round(side.acs)} ACS\n${side.kd!.toFixed(2)} K/D`;
   const lines = [
     played === 0 ? "They haven't played against each other yet." : x.wins === y.wins ? `All square after ${played} games against each other.` : `**${(x.wins > y.wins ? a : b).name}** is ahead after ${played} ${played === 1 ? 'game' : 'games'} against each other.`,
     together.games > 0 ? `On the same team: ${together.wins}W ${together.games - together.wins}L.` : '',
@@ -432,7 +433,7 @@ export function versusMessage({ players: [a, b], against, together, matches }: V
     embeds: [
       {
         title: `${a.name} ${x.wins}–${y.wins} ${b.name}`, color: NEUTRAL, description: lines.filter(Boolean).join('\n'),
-        ...(played > 0 ? { fields: [{ name: a.name, value: stats(x), inline: true }, { name: b.name, value: stats(y), inline: true }] } : {}),
+        ...(played > 0 ? { fields: [{ name: a.name, value: stats(x, b), inline: true }, { name: b.name, value: stats(y, a), inline: true }] } : {}),
       },
     ],
     components: linkTo(matches.length > 0 ? 'See the games' : 'Open on the website', `${siteUrl}/versus/${a.id}/${b.id}`),

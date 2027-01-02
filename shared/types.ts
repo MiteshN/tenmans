@@ -196,6 +196,10 @@ export type MatchLine = {
   adr: number | null;
   hs: number | null;
   firstKills: number | null;
+  /** Rounds they won as the last one standing, by how many were left. Biggest first. Null if nobody looked. */
+  clutches: number[] | null;
+  /** Rounds in which they killed all five. */
+  aces: number | null;
   /** Their linked account wasn't in the game, and this one nobody has linked was in their spot. */
   playedAs: string | null;
 };
@@ -227,6 +231,11 @@ export type MatchSummary = {
   series: MatchSeries | null;
   lines: MatchLine[];
 };
+
+/** How often one player killed another. */
+export type Duel = { killer: string; victim: string; kills: number };
+/** One match with everything we know about it. No duels means nobody looked them up. */
+export type MatchDetail = MatchSummary & { duels: Duel[] };
 
 export type ProfileMap = { map: string; games: number; wins: number };
 export type ProfileMate = { player: Pick<PlayerCard, 'id' | 'name' | 'avatar'>; games: number; wins: number };
@@ -263,10 +272,12 @@ export type LadderRow = {
 
 /** Something worth remembering from a night or an act. */
 export type Award = {
-  kind: 'mvp' | 'climber' | 'game' | 'streak' | 'beating';
+  kind: 'mvp' | 'climber' | 'nemesis' | 'clutch' | 'ace' | 'game' | 'streak' | 'beating';
   title: string;
   /** Null for awards about a whole game. */
   playerId: string | null;
+  /** The other person, for awards about two people. */
+  rivalId?: string;
   value: string;
   note: string;
   matchId: number | null;
@@ -277,7 +288,16 @@ export type Award = {
 export type Night = { matches: MatchSummary[]; awards: Award[] };
 
 /** One person's side of a head to head. Stats are from the games they played against each other. */
-export type VersusSide = { wins: number; acs: number | null; kd: number | null; adr: number | null; mvps: number };
+export type VersusSide = {
+  wins: number;
+  acs: number | null;
+  kd: number | null;
+  adr: number | null;
+  mvps: number;
+  /** How often they killed the other one. Null if no game they played against each other has it. */
+  kills: number | null;
+  clutches: number | null;
+};
 export type Versus = {
   players: [PlayerCard, PlayerCard];
   against: [VersusSide, VersusSide];

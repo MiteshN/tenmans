@@ -6,7 +6,7 @@ import cookie from '@fastify/cookie';
 import staticFiles from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
-import type { Bootstrap, LobbyAction, LobbySettings, Role, ServerEvent } from '../../shared/types.ts';
+import type { Bootstrap, LobbyAction, LobbySettings, MatchDetail, Role, ServerEvent } from '../../shared/types.ts';
 import type { App } from '../app.ts';
 import type { Community, Member } from '../community.ts';
 import { isValidScore, LobbyError } from '../core/lobby.ts';
@@ -118,6 +118,11 @@ export async function createServer(deps: {
       return profile;
     });
 
+    api.post<{ Params: { id: string } }>('/players/:id/refresh', async (request) => {
+      await app.refreshPlayer(request.params.id);
+      return { ok: true };
+    });
+
     /** `act` is an act id; leave it out for all time. */
     api.get<{ Querystring: { act?: string } }>('/ladder', async (request) => {
       if (!request.query.act) return app.store.ladder(GAME, 0, Number.MAX_SAFE_INTEGER);
@@ -156,10 +161,10 @@ export async function createServer(deps: {
     );
 
     api.get<{ Params: { id: string } }>('/matches/:id/bets', async (request) => app.bets(Number(request.params.id)));
-    api.get<{ Params: { id: string } }>('/matches/:id', async (request) => {
+    api.get<{ Params: { id: string } }>('/matches/:id', async (request): Promise<MatchDetail> => {
       const match = app.store.match(Number(request.params.id) || 0);
       if (!match) throw new HttpError(404, "That match doesn't exist.");
-      return match;
+      return { ...match, duels: app.store.duels([match.id]) };
     });
 
     api.post<{ Params: { id: string } }>('/matches/:id/check', async (request) => {

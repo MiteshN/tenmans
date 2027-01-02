@@ -33,7 +33,7 @@ To show it to someone on the same Wi-Fi, run `npm run demo:lan` instead. It prin
 - **Ladder** for this act, any past act and all time.
 - **MVPs and recaps**: every game has an MVP, the highest combat score of all ten. After a night with two or more games the bot posts who stood out, and after an act the final standings.
 - **Predictions** for friends who don't play, with made-up points and their own ladder. See below.
-- **Head to head** between any two players.
+- **Who killed who**: every match page shows how all ten did against each other, with clutches and aces. **Head to head** adds up two people's kills on each other over all their games, and the recap names the night's nemesis. Games from before this was added fill in by themselves, one a minute, if their result came from Valorant.
 - **On your phone**: open the site, then **Add to Home Screen**, and it opens full screen like an app.
 
 ### Discord commands
@@ -70,6 +70,8 @@ Auto-balance looks for the fairest split first. Any split within 15 Elo of it co
 ### Agents, position and picture
 
 Twice a day the site looks up what each linked player has played in ranked this act, or in unrated if they never play ranked. With fewer than five games in the act, it uses their latest games instead. Their most played agent becomes their picture, unless they chose one, and the role they play most is shown under their name. HenrikDev allows 30 requests a minute and some lookups count for several, so players take turns, one every 30 seconds.
+
+**Refresh** on a profile does it right away, for anyone's profile: once every 5 minutes per player, and four players a minute on the whole site. It never changes Elo.
 
 ### How Elo works
 

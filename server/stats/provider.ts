@@ -1,6 +1,7 @@
 // What the app needs from a stats source. HenrikDev is the real one; the demo has a fake.
 
 import type { Act, MapTally, PlayedAgents } from '../../shared/types.ts';
+import type { Fights } from '../core/fights.ts';
 
 /** What someone's Valorant history says about them. */
 export type Played = PlayedAgents & { maps: MapTally[] };
@@ -29,6 +30,7 @@ export type ExternalMatch = {
   endedAt: number;
   score: { Red: number; Blue: number };
   players: ExternalPlayer[];
+  fights: Fights;
 };
 
 export interface StatsProvider {
@@ -39,6 +41,8 @@ export interface StatsProvider {
   agents(puuid: string, region: string, act: Act | null): Promise<Played | null>;
   /** The player's latest finished custom games, newest first. */
   customGames(puuid: string, region: string): Promise<ExternalMatch[]>;
+  /** One game by its id. Null if it's gone. */
+  match(id: string, region: string): Promise<ExternalMatch | null>;
   /** Names of the maps in the competitive queue right now, or null if unknown. */
   mapPool(): Promise<string[] | null>;
 }
@@ -72,5 +76,6 @@ export const noStats: StatsProvider = {
   rank: async () => ({ tier: 0, rr: 0, peakTier: 0 }),
   agents: async () => null,
   customGames: async () => [],
+  match: async () => null,
   mapPool: async () => null,
 };

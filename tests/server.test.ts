@@ -62,6 +62,7 @@ const external = (teams: [string[], string[]], over: Partial<ExternalMatch> = {}
       acs: 260 - i * 20, adr: 150, hs: 0.2, firstKills: 1,
     })),
   ),
+  fights: { duels: [], clutches: [], aces: [] },
   ...over,
 });
 
@@ -267,6 +268,7 @@ describe('a series night', () => {
     raw.exec("DROP INDEX matches_by_series; ALTER TABLE matches DROP COLUMN series_id; ALTER TABLE matches DROP COLUMN best_of; PRAGMA user_version = 1;");
     raw.exec('ALTER TABLE players DROP COLUMN prefer_id; ALTER TABLE players DROP COLUMN avoid_id; ALTER TABLE accounts DROP COLUMN played; ALTER TABLE accounts DROP COLUMN played_at;');
     raw.exec('DROP TABLE bets; ALTER TABLE players DROP COLUMN pings; ALTER TABLE match_players DROP COLUMN played_as;');
+    raw.exec('DROP TABLE duels; ALTER TABLE match_players DROP COLUMN clutches; ALTER TABLE match_players DROP COLUMN aces;');
     raw.exec("INSERT INTO matches (game, status, map, score_a, score_b, started_at, ended_at) VALUES ('valorant', 'done', 'Bind', 13, 4, 1, 2)");
     raw.close();
     const upgraded = new Store(path);
@@ -274,7 +276,7 @@ describe('a series night', () => {
     expect(upgraded.player('p0')!.name).toBe('Zero');
     upgraded.close();
     // The way it was is still there, in case the update went wrong.
-    const before = new DatabaseSync(join(dir, 'backups', 'before-update-5.db'), { readOnly: true });
+    const before = new DatabaseSync(join(dir, 'backups', 'before-update-6.db'), { readOnly: true });
     expect(before.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
     expect(before.prepare('SELECT map FROM matches').get()).toEqual({ map: 'Bind' });
     before.close();
@@ -335,10 +337,11 @@ describe('stats parsing', () => {
       ],
       teams: [{ team_id: 'Red', rounds: { won: 13, lost: 7 } }, { team_id: 'Blue', rounds: { won: 7, lost: 13 } }],
       kills: [
-        { round: 0, time_in_round_in_ms: 900, killer: { puuid: 'b' } },
-        { round: 0, time_in_round_in_ms: 400, killer: { puuid: 'a' } },
-        { round: 1, time_in_round_in_ms: 100, killer: { puuid: 'a' } },
+        { round: 0, time_in_round_in_ms: 900, killer: { puuid: 'b' }, victim: { puuid: 'a' } },
+        { round: 0, time_in_round_in_ms: 400, killer: { puuid: 'a' }, victim: { puuid: 'b' } },
+        { round: 1, time_in_round_in_ms: 100, killer: { puuid: 'a' }, victim: { puuid: 'b' } },
       ],
+      rounds: [{ id: 0, winning_team: 'Red' }, { id: 1, winning_team: 'Red' }],
     };
     const match = parseMatch(raw)!;
     expect(match).toMatchObject({ map: 'Bind', score: { Red: 13, Blue: 7 } });
@@ -482,6 +485,85 @@ describe('what people play', () => {
     // A different Riot account starts over.
     store.saveAccount('valorant', { ...store.accounts('valorant').find((a) => a.playerId === 'p0')!, puuid: 'someone-else' });
     expect(card().played).toBeNull();
+  });
+});
+
+describe('refreshing a profile', () => {
+  const MINUTE = 60_000;
+  const card = (id = 'p0') => app.players().find((p) => p.id === id)!;
+  const sova = async () => ({ queue: 'ranked' as const, act: null, games: 9, agents: [{ agent: 'sova', games: 9, wins: 5, acs: 200, kd: 1 }], maps: [{ map: 'Bind', games: 9, wins: 5 }] });
+  const unlinked = async () => {
+    app.unlinkRiot('p0');
+    return { tier: 20, rr: 1, peakTier: 20 };
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 * MINUTE });
+    link();
+    app.stats.agents = sova;
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it('updates rank, agents and maps, and leaves Elo alone', async () => {
+    let told = 0;
+    app.on('players', () => told++);
+    const before = store.rating('p0', 'valorant');
+    expect(card()).toMatchObject({ riot: { tier: 3 }, played: null });
+    await app.refreshPlayer('p0');
+    expect(card()).toMatchObject({ agent: 'sova', maps: [{ map: 'Bind', games: 9, wins: 5 }], riot: { tier: 18, tierName: 'Diamond 1', rr: 10, updatedAt: Date.now() } });
+    expect(store.rating('p0', 'valorant')).toEqual(before);
+    expect(card('p1').played).toBeNull();
+    expect(told).toBe(1);
+  });
+
+  it('waits five minutes for the same player, and takes four players a minute', async () => {
+    await app.refreshPlayer('p0');
+    vi.setSystemTime(Date.now() + 30_000);
+    await expect(app.refreshPlayer('p0')).rejects.toThrow('again in 5 minutes');
+    for (const id of ['p1', 'p2', 'p3']) await app.refreshPlayer(id);
+    await expect(app.refreshPlayer('p4')).rejects.toThrow('Try again in a minute');
+    vi.setSystemTime(Date.now() + 30_000);
+    await app.refreshPlayer('p4');
+    vi.setSystemTime(Date.now() + 3.5 * MINUTE);
+    await expect(app.refreshPlayer('p0')).rejects.toThrow('again in 1 minute.');
+    vi.setSystemTime(Date.now() + 0.5 * MINUTE);
+    await app.refreshPlayer('p0');
+  });
+
+  it('keeps what it knew when the stats service is down, and can be tried again after a minute', async () => {
+    await app.refreshPlayer('p0');
+    vi.setSystemTime(Date.now() + 5 * MINUTE);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    app.stats.agents = async () => {
+      throw new Error('HenrikDev answered 503 for /secret/path');
+    };
+    await expect(app.refreshPlayer('p0')).rejects.toThrow("isn't answering right now");
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+    expect(card()).toMatchObject({ agent: 'sova', played: { games: 9 } });
+    app.stats.agents = sova;
+    await expect(app.refreshPlayer('p0')).rejects.toThrow('again in 1 minute.');
+    vi.setSystemTime(Date.now() + MINUTE);
+    await app.refreshPlayer('p0');
+  });
+
+  it('gives the next automatic turn to the request limit', async () => {
+    const asked: string[] = [];
+    app.stats.agents = async (puuid) => (asked.push(puuid), sova());
+    await app.refreshPlayer('p0');
+    await app.refreshAgents();
+    expect(asked).toEqual(['u-p0']);
+    vi.setSystemTime(Date.now() + 30_000);
+    await app.refreshAgents();
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).not.toBe('u-p0');
+  });
+
+  it('never links an account again that was unlinked meanwhile', async () => {
+    app.stats.rank = unlinked;
+    await app.refreshPlayer('p0');
+    expect(card().riot).toBeNull();
+    await expect(app.refreshPlayer('p0')).rejects.toThrow('no Riot ID linked');
+    await expect(app.refreshPlayer('nobody')).rejects.toThrow('no Riot ID linked');
   });
 });
 

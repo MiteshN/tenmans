@@ -27,9 +27,9 @@ import { seedElo } from './core/elo.ts';
 import { applyAction, applyTimeout, createLobby, currentMap, finishMap, isActive, LOBBY_SIZE, LobbyError, plays, swapPlayer, type Context } from './core/lobby.ts';
 import { awards, nights } from './core/recap.ts';
 import { rolesPlayed } from './core/roles.ts';
-import type { Choices, LineStats, Store } from './db.ts';
+import type { AccountRow, Choices, LineStats, Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
-import { parseRiotId, StatsError, tierName, type ExternalMatch, type StatsProvider } from './stats/provider.ts';
+import { parseRiotId, StatsError, tierName, type ExternalMatch, type ExternalRank, type StatsProvider } from './stats/provider.ts';
 
 const GAME = 'valorant' as const;
 const TICK_MS = 500;
@@ -44,6 +44,12 @@ const RANK_REFRESH_MS = 12 * 60 * 60_000;
 /** Looking up someone's agents takes a few requests, so everyone takes turns and the limit is never close. */
 const AGENTS_EVERY_MS = 30_000;
 const AGENTS_RETRY_MS = 10 * 60_000;
+/** Anyone can refresh anyone, but not so often that looking for match results has to wait. */
+const REFRESH_AGAIN_MS = 5 * 60_000;
+const REFRESHES_A_MINUTE = 4;
+/** Older games get their kills one at a time, in the background. */
+const FIGHTS_EVERY_MS = 60_000;
+const FIGHTS_RETRY_MS = 10 * 60_000;
 /** How long a lobby can sit there without anyone touching it. People open one in the afternoon for the evening. */
 const QUIET_OPEN_MS = 4 * 60 * 60_000;
 const QUIET_LIVE_MS = 12 * 60 * 60_000;
@@ -85,6 +91,11 @@ export class App extends EventEmitter<AppEvents> {
   private rotation = 0;
   private lastAgents = 0;
   private called = new Map<string, number>();
+  /** When someone last asked for each Riot account to be refreshed. */
+  private refreshed = new Map<string, number>();
+  /** Older games whose kills were looked up, found or not. */
+  private filled = new Set<number>();
+  private fillAgain = 0;
 
   constructor(store: Store, stats: StatsProvider, content: GameContent) {
     super();
@@ -101,6 +112,7 @@ export class App extends EventEmitter<AppEvents> {
       setInterval(() => void this.checkMatches(), CHECK_EVERY_MS),
       setInterval(() => void this.refreshOldestRank(), 5 * 60_000),
       setInterval(() => void this.refreshAgents(), AGENTS_EVERY_MS),
+      setInterval(() => void this.fillFights(), FIGHTS_EVERY_MS),
       setInterval(() => this.checkRecaps(), 60_000),
     );
     void this.content.start(() => this.emit('content'));
@@ -266,8 +278,10 @@ export class App extends EventEmitter<AppEvents> {
     const lineOf = (match: MatchSummary, id: string) => match.lines.find((line) => line.playerId === id)!;
     const facing = matches.filter((match) => lineOf(match, a.id).team !== lineOf(match, b.id).team);
     const together = matches.filter((match) => !facing.includes(match));
+    const duels = this.store.duels(facing.map((match) => match.id));
     const side = (id: string): VersusSide => {
       const lines = facing.map((match) => lineOf(match, id));
+      const counted = lines.filter((line) => line.clutches !== null);
       const rated = lines.filter((line) => line.acs !== null);
       const sum = (key: 'acs' | 'adr' | 'kills' | 'deaths') => rated.reduce((total, line) => total + line[key]!, 0);
       const none = rated.length === 0;
@@ -277,6 +291,8 @@ export class App extends EventEmitter<AppEvents> {
         adr: none ? null : sum('adr') / rated.length,
         kd: none ? null : sum('kills') / Math.max(1, sum('deaths')),
         mvps: facing.filter((match) => match.mvp === id).length,
+        kills: counted.length === 0 ? null : (duels.find((duel) => duel.killer === id && (duel.victim === a.id || duel.victim === b.id))?.kills ?? 0),
+        clutches: counted.length === 0 ? null : counted.reduce((total, line) => total + line.clutches!.length, 0),
       };
     };
     return {
@@ -492,11 +508,15 @@ export class App extends EventEmitter<AppEvents> {
     const games = nights(this.store.timeline(GAME)).find((night) => night.some((game) => game.id === matchId));
     if (!games) return null;
     const matches = this.store.finished(GAME, games[0]!.endedAt, games.at(-1)!.endedAt + 1);
-    return { matches, awards: awards(matches, 'night') };
+    return { matches, awards: this.awards(matches, 'night') };
   }
 
   actAwards(act: Act): Award[] {
-    return awards(this.store.finished(GAME, act.start, act.end), 'act');
+    return this.awards(this.store.finished(GAME, act.start, act.end), 'act');
+  }
+
+  private awards(matches: MatchSummary[], period: 'night' | 'act'): Award[] {
+    return awards(matches, period, this.store.duels(matches.map((match) => match.id)));
   }
 
   /** Looks whether a night or an act just ended, and tells everyone once. */
@@ -607,6 +627,7 @@ export class App extends EventEmitter<AppEvents> {
         else this.store.swapLine(match.id, out, incoming);
       }
       this.store.attachScoreboard(match.id, { id: external.id, map: external.map }, result.stats, result.playedAs);
+      this.store.saveFights(match.id, external.fights, result.who);
 
       if (lobby && current.status === 'live') {
         this.commit(finishMap(lobby, result.score), lobby);
@@ -623,20 +644,46 @@ export class App extends EventEmitter<AppEvents> {
   private async refreshOldestRank() {
     const oldest = this.store.accounts(GAME)[0];
     if (!this.stats.enabled || !oldest || Date.now() - oldest.updatedAt < RANK_REFRESH_MS) return;
-    const save = (rank: { tier: number; rr: number; peakTier: number }) =>
-      this.store.saveAccount(GAME, {
-        ...oldest,
-        ...rank,
-        tierName: tierName(rank.tier),
-        peakTierName: tierName(rank.peakTier),
-        updatedAt: Date.now(),
-      });
     try {
-      save(await this.stats.rank(oldest.puuid, oldest.region));
+      this.saveRank(oldest, await this.stats.rank(oldest.puuid, oldest.region));
       this.emit('players');
     } catch (error) {
-      save(oldest); // Try the others first, then come back to this one.
+      this.saveRank(oldest, oldest); // Try the others first, then come back to this one.
       console.warn(`Could not refresh the rank of ${oldest.handle}:`, (error as Error).message);
+    }
+  }
+
+  /** Elo stays as it is: that comes from 10-mans. */
+  private saveRank(account: AccountRow, { tier, rr, peakTier }: ExternalRank) {
+    // Unlinked, or switched to another account, while the answer was on its way.
+    if (!this.store.accounts(GAME).some((a) => a.playerId === account.playerId && a.puuid === account.puuid)) return;
+    this.store.saveAccount(GAME, { ...account, tier, rr, peakTier, tierName: tierName(tier), peakTierName: tierName(peakTier), updatedAt: Date.now() });
+  }
+
+  /** Someone wants a player's rank, agents and maps up to date now, instead of when it's their turn. */
+  async refreshPlayer(playerId: string) {
+    const account = this.store.accounts(GAME).find((a) => a.playerId === playerId);
+    if (!this.stats.enabled) throw new StatsError("Rank lookup isn't set up on this server yet.");
+    if (!account) throw new StatsError('There is no Riot ID linked to look up.');
+    const now = Date.now();
+    const { puuid, region } = account;
+    const wait = Math.ceil(((this.refreshed.get(puuid) ?? 0) + REFRESH_AGAIN_MS - now) / 60_000);
+    if (wait > 0) throw new StatsError(`You can refresh this again in ${wait} ${wait === 1 ? 'minute' : 'minutes'}.`);
+    if ([...this.refreshed.values()].filter((at) => now - at < 60_000).length >= REFRESHES_A_MINUTE) {
+      throw new StatsError('A lot of profiles are being refreshed right now. Try again in a minute.');
+    }
+    this.refreshed.set(puuid, now);
+    this.lastAgents = now; // Takes the place of the next turn.
+    try {
+      this.saveRank(account, await this.stats.rank(puuid, region));
+      this.store.saveAgents(GAME, puuid, now, await this.stats.agents(puuid, region, this.content.acts()[0] ?? null));
+    } catch (error) {
+      this.refreshed.set(puuid, now - REFRESH_AGAIN_MS + 60_000);
+      if (error instanceof StatsError) throw error;
+      console.warn(`Could not refresh ${account.handle}:`, (error as Error).message);
+      throw new StatsError("The Valorant stats service isn't answering right now. Try again in a minute.");
+    } finally {
+      this.emit('players');
     }
   }
 
@@ -657,6 +704,37 @@ export class App extends EventEmitter<AppEvents> {
       console.warn(`Could not look up the agents of ${this.store.player(next.playerId)?.name}:`, (error as Error).message);
     }
   }
+
+  /** Kills, clutches and aces for a game from before they were kept. */
+  async fillFights() {
+    if (!this.stats.enabled || Date.now() < this.fillAgain) return;
+    const next = this.store.withoutFights(GAME).find(({ id }) => !this.filled.has(id));
+    const match = next && this.store.match(next.id);
+    if (!match) return;
+    const region = this.store.accounts(GAME).find((account) => match.lines.some((line) => line.playerId === account.playerId))?.region;
+    this.filled.add(match.id);
+    if (!region) return;
+    try {
+      const external = await this.stats.match(next.externalId, region);
+      if (external) this.store.saveFights(match.id, external.fights, whoPlayed(match, external));
+    } catch (error) {
+      this.filled.delete(match.id);
+      this.fillAgain = Date.now() + FIGHTS_RETRY_MS;
+      console.warn(`Could not look up the kills of match ${match.id}:`, (error as Error).message);
+    }
+  }
+}
+
+/** Finds everyone again in a game whose scoreboard is already here, whatever they linked or got corrected since. */
+export function whoPlayed(match: MatchSummary, external: ExternalMatch): Map<string, string> {
+  const key = (line: { agent: string | null; kills: number | null; deaths: number | null; assists: number | null; acs: number | null }) =>
+    [line.agent, line.kills, line.deaths, line.assists, line.acs].join();
+  const who = new Map<string, string>();
+  for (const line of match.lines) {
+    const same = external.players.filter((player) => key(player) === key(line));
+    if (same.length === 1) who.set(same[0]!.puuid, line.playerId);
+  }
+  return who;
 }
 
 export function wonBy(match: MatchSummary, team: TeamIndex): boolean {
@@ -678,6 +756,8 @@ export function lineUp(
   standIns: { out: string; in: string }[];
   /** Spots filled by an account nobody has linked: their own other account, or someone new. */
   playedAs: Map<string, string>;
+  /** Which player each account in the game counts for. */
+  who: Map<string, string>;
 } | null {
   // Started before the teams were locked: that's an earlier game with the same people.
   // Map 2 can begin before map 1's result gets here, so a series counts from its first map.
@@ -699,12 +779,12 @@ export function lineUp(
   if (Math.max(agree, present.length - agree) < present.length * 0.8) return null;
 
   const stats = new Map<string, LineStats>();
-  const claimed = new Set<string>();
-  for (const line of present) {
-    const player = byPuuid.get(puuids.get(line.playerId)!)!;
-    claimed.add(player.puuid);
-    stats.set(line.playerId, toStats(player));
-  }
+  const who = new Map<string, string>();
+  const claim = (playerId: string, player: ExternalMatch['players'][number]) => {
+    stats.set(playerId, toStats(player));
+    who.set(player.puuid, playerId);
+  };
+  for (const line of present) claim(line.playerId, byPuuid.get(puuids.get(line.playerId)!)!);
   const owners = new Map([...puuids].map(([id, puuid]) => [puuid, id]));
   const standIns: { out: string; in: string }[] = [];
   const playedAs = new Map<string, string>();
@@ -714,24 +794,24 @@ export function lineUp(
     const missing = match.lines
       .filter((line) => line.team === team && !stats.has(line.playerId))
       .sort((a, b) => Number(puuids.has(b.playerId)) - Number(puuids.has(a.playerId)));
-    const extra = external.players.filter((player) => player.side === side && !claimed.has(player.puuid));
+    const extra = external.players.filter((player) => player.side === side && !who.has(player.puuid));
     for (const player of extra.filter((p) => owners.has(p.puuid))) {
       const out = missing.shift();
       if (!out) break;
       const incoming = owners.get(player.puuid)!;
       standIns.push({ out: out.playerId, in: incoming });
-      stats.set(incoming, toStats(player));
+      claim(incoming, player);
     }
     // With one spot and one name left over, they can only belong together.
     const unknown = extra.filter((player) => !owners.has(player.puuid));
     if (missing.length === 1 && unknown.length === 1) {
       const [line, player] = [missing[0]!, unknown[0]!];
-      stats.set(line.playerId, toStats(player));
+      claim(line.playerId, player);
       if (puuids.has(line.playerId)) playedAs.set(line.playerId, player.handle);
     }
   }
   const score: [number, number] = firstIsRed ? [external.score.Red, external.score.Blue] : [external.score.Blue, external.score.Red];
-  return { score, stats, standIns, playedAs };
+  return { score, stats, standIns, playedAs, who };
 }
 
 function toStats(player: ExternalMatch['players'][number]): LineStats {

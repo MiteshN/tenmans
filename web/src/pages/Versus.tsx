@@ -1,6 +1,7 @@
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { plays } from '../../../server/core/lobby.ts';
 import type { PlayerCard, TeamIndex, Versus, VersusSide } from '../../../shared/types.ts';
+import { DuelBar } from '../Duels.tsx';
 import { fixed, useApi, useTitle } from '../lib.ts';
 import { useMe, useStore } from '../store.ts';
 import { AgentArt, BigName, Notice } from '../ui.tsx';
@@ -11,6 +12,7 @@ const ROWS: { label: string; value: (side: VersusSide) => number | null; show: (
   { label: 'K/D', value: (s) => s.kd, show: (s) => fixed(s.kd, 2) },
   { label: 'Damage per round', value: (s) => s.adr, show: (s) => fixed(s.adr) },
   { label: 'MVPs', value: (s) => s.mvps, show: (s) => String(s.mvps) },
+  { label: 'Clutches', value: (s) => s.clutches, show: (s) => fixed(s.clutches) },
 ];
 
 /** Two people's record with and against each other. */
@@ -53,12 +55,13 @@ export function VersusPage() {
               {played === 0 ? "They haven't played against each other yet." : `${played} ${played === 1 ? 'game' : 'games'} against each other.`}{' '}
               {data.together.games > 0 && <>On the same team they've won <strong>{data.together.wins} of {data.together.games}</strong>.</>}
             </p>
+            {against && against[0].kills !== null && <DuelBar names={[first.name, second.name]} kills={[against[0].kills, against[1].kills!]} />}
             {against && against[0].acs !== null && (
               <table className="versus-stats">
                 <caption className="muted">In games against each other</caption>
                 <thead className="sr"><tr><th scope="col">{first.name}</th><th scope="col">Stat</th><th scope="col">{second.name}</th></tr></thead>
                 <tbody>
-                  {ROWS.map(({ label, value, show }) => {
+                  {ROWS.filter(({ value }) => value(against[0]) !== null).map(({ label, value, show }) => {
                     const [x, y] = [value(against[0]) ?? 0, value(against[1]) ?? 0];
                     return (
                       <tr key={label}>

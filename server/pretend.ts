@@ -4,6 +4,7 @@ import type { Act, Lobby, MatchSummary, Role } from '../shared/types.ts';
 import type { Actor, App } from './app.ts';
 import { STAKES } from './core/bets.ts';
 import { seedElo, winChance } from './core/elo.ts';
+import type { Fights } from './core/fights.ts';
 import { LOBBY_SIZE, mapStep, remainingMaps, turnOf, undrafted } from './core/lobby.ts';
 import type { Store } from './db.ts';
 import type { GameContent } from './stats/content.ts';
@@ -86,7 +87,40 @@ export function playGame(teams: [string[], string[]], agentId: (name: string) =>
       };
     });
   });
-  return { score, players };
+  return { score, players, fights: madeUpFights(players, firstWins ? 'Red' : 'Blue') };
+}
+
+/** Kills that add up: everyone's own, spread over the other team. Some people just can't beat someone. Sets deaths to match. */
+function madeUpFights(players: ExternalPlayer[], winner: 'Red' | 'Blue'): Fights {
+  // Its own numbers from the scoreboard, so the rest of the made-up history stays the same.
+  const key = players.reduce((sum, p, i) => sum + p.acs * (i + 3), 0);
+  const roll = (n: number) => Math.abs(Math.sin(n * 127.1 + key * 3.7) * 43758.5453) % 1;
+  const code = (id: string) => [...id].reduce((sum, letter) => sum + letter.charCodeAt(0), 0);
+  const rivalry = (a: string, b: string) => 0.65 + ((code(a) * 7 + code(b) * 11) % 19) / 16;
+  const duels: Fights['duels'] = [];
+  let n = 0;
+  for (const killer of players) {
+    const others = players.filter((p) => p.side !== killer.side);
+    const weights = others.map((other) => other.deaths * rivalry(killer.puuid, other.puuid));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const kills = others.map(() => 0);
+    for (let i = 0; i < killer.kills; i++) {
+      let left = roll(n++) * total;
+      const hit = weights.findIndex((weight) => (left -= weight) < 0);
+      kills[Math.max(0, hit)]!++;
+    }
+    others.forEach((other, i) => kills[i]! > 0 && duels.push({ killer: killer.puuid, victim: other.puuid, kills: kills[i]! }));
+  }
+  for (const player of players) player.deaths = duels.filter((duel) => duel.victim === player.puuid).reduce((sum, duel) => sum + duel.kills, 0);
+  const clutches: Fights['clutches'] = [];
+  for (let i = 0; i < 4; i++) {
+    const side = roll(n++) < 0.65 ? winner : winner === 'Red' ? 'Blue' : 'Red';
+    const team = players.filter((p) => p.side === side);
+    const [size, who] = [roll(n++), Math.floor(roll(n++) * 5)];
+    if (roll(n++) < 0.75) clutches.push({ player: team[who]!.puuid, against: size < 0.62 ? 1 : size < 0.87 ? 2 : size < 0.97 ? 3 : 4 });
+  }
+  const able = players.filter((p) => p.kills >= 20 && duels.filter((duel) => duel.killer === p.puuid).length === 5);
+  return { duels, clutches, aces: roll(n++) < 0.3 ? able.slice(0, 1).map((p) => p.puuid) : [] };
 }
 
 export const FAKE_ID = 'puuid-';
@@ -159,16 +193,26 @@ export class PretendStats implements StatsProvider {
   async mapPool() {
     return (await this.real()?.mapPool()) ?? null;
   }
+  /** Made-up games have everything from the start. */
+  async match() {
+    return null;
+  }
   /** Always made up, because the games are. */
   async customGames(): Promise<ExternalMatch[]> {
     const live = this.app?.activeLobbies().find((lobby) => lobby.status === 'live');
     const match = live?.matchId ? this.app!.store.match(live.matchId) : null;
     if (!live || !match || Date.now() - match.startedAt < this.gameMs) return [];
-    const { score, players: made } = playGame(live.teams, (name) => this.app!.content.agents.find((a) => a.name === name)?.id ?? null);
+    const { score, players: made, fights } = playGame(live.teams, (name) => this.app!.content.agents.find((a) => a.name === name)?.id ?? null);
     // Whoever linked their own Riot ID shows up under it, like in a real game.
     const linked = new Map(this.app!.store.accounts('valorant').map((account) => [FAKE_ID + account.playerId, account.puuid]));
-    const players = made.map((player) => ({ ...player, puuid: linked.get(player.puuid) ?? player.puuid }));
-    return [{ id: `demo-${match.id}`, map: live.map, startedAt: match.startedAt, endedAt: Date.now(), score: { Red: score[0], Blue: score[1] }, players }];
+    const real = (puuid: string) => linked.get(puuid) ?? puuid;
+    const players = made.map((player) => ({ ...player, puuid: real(player.puuid) }));
+    const theirs: Fights = {
+      duels: fights.duels.map((duel) => ({ ...duel, killer: real(duel.killer), victim: real(duel.victim) })),
+      clutches: fights.clutches.map((clutch) => ({ ...clutch, player: real(clutch.player) })),
+      aces: fights.aces.map(real),
+    };
+    return [{ id: `demo-${match.id}`, map: live.map, startedAt: match.startedAt, endedAt: Date.now(), score: { Red: score[0], Blue: score[1] }, players, fights: theirs }];
   }
 }
 

@@ -7,12 +7,12 @@ import { AgentArt, BigName, MapArt } from './ui.tsx';
 export function Awards({ awards }: { awards: Award[] }) {
   const players = useStore((s) => s.players);
   return (
-    <ul className="awards">
-      {awards.map(({ kind, title, playerId, value, note, matchId, map }) => {
+    <ul className={`awards ${awards.length > 5 ? 'awards-many' : ''}`}>
+      {awards.map(({ kind, title, playerId, rivalId, value, note, matchId, map }) => {
         const player = playerId ? players.get(playerId) : undefined;
         return (
           <li key={kind} className={`award award-${kind}`}>
-            <Link to={matchId !== null ? `/matches/${matchId}` : `/players/${playerId}`}>
+            <Link to={rivalId ? `/versus/${playerId}/${rivalId}` : matchId !== null ? `/matches/${matchId}` : `/players/${playerId}`}>
               {player ? <AgentArt agent={player.agent} /> : <MapArt map={map} />}
               <small>{title}</small>
               <span className="award-body">

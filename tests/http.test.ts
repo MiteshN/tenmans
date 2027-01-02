@@ -107,6 +107,13 @@ it('answers for nights, comparisons and predictions, also when there is nothing 
   for (const url of ['/nights/1', '/nights/x', '/versus/player/player', '/versus/player/nobody', '/acts/x/awards']) expect((await get(url))[0]).toBe(404);
 });
 
+it('lets anyone signed in refresh a profile, and says why when it cannot', async () => {
+  const refresh = (who: Record<string, string>) => server.inject({ method: 'POST', url: '/api/players/admin/refresh', headers: who });
+  expect((await refresh(headers)).statusCode).toBe(401);
+  const response = await refresh(await login('player'));
+  expect([response.statusCode, response.json().error]).toEqual([400, "Rank lookup isn't set up on this server yet."]);
+});
+
 it('only lets people turn tags on for themselves, and asks for players as the host', async () => {
   const [me, other] = [await login('player'), await login('admin')];
   const patch = (payload: object) => server.inject({ method: 'PATCH', url: '/api/me', payload, headers: me });

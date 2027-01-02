@@ -15,9 +15,11 @@ import type {
   MatchSummary,
   PlayedAgents,
   PlayerCard,
+  Duel,
   Role,
   TeamIndex,
 } from '../shared/types.ts';
+import type { Fights } from './core/fights.ts';
 import { average, DEFAULT_ELO, eloChanges, winChance } from './core/elo.ts';
 import type { StoredBet } from './core/bets.ts';
 import { seriesScore } from './core/lobby.ts';
@@ -132,6 +134,17 @@ const MIGRATIONS = [
    );`,
   // What people play now comes with their maps, so everyone gets looked up again.
   `UPDATE accounts SET played_at = 0;`,
+  // Who killed whom, and the rounds someone won alone. Older games get looked up again.
+  `ALTER TABLE match_players ADD COLUMN clutches TEXT;
+   ALTER TABLE match_players ADD COLUMN aces INTEGER;
+   CREATE TABLE duels (
+     match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+     killer_id TEXT NOT NULL REFERENCES players(id),
+     victim_id TEXT NOT NULL REFERENCES players(id),
+     kills INTEGER NOT NULL,
+     PRIMARY KEY (match_id, killer_id, victim_id)
+   ) WITHOUT ROWID;
+   CREATE INDEX duels_by_pair ON duels(killer_id, victim_id);`,
 ];
 
 /** Best of the ten in each game, in the same order as mvpOf in core/recap.ts. */
@@ -512,6 +525,7 @@ export class Store {
   swapLine(matchId: number, out: string, incoming: string) {
     this.transaction(() => {
       this.run('UPDATE match_players SET player_id = ?, played_as = NULL WHERE match_id = ? AND player_id = ?', incoming, matchId, out);
+      for (const column of ['killer_id', 'victim_id']) this.run(`UPDATE duels SET ${column} = ? WHERE match_id = ? AND ${column} = ?`, incoming, matchId, out);
       this.dropPlayersBets(matchId);
       const match = this.match(matchId);
       if (match?.status === 'done') this.rebuildLadder(match.game);
@@ -551,6 +565,41 @@ export class Store {
       const match = this.match(id)!;
       if (match.status === 'done') this.rebuildLadder(match.game);
     });
+  }
+
+  /** `who` says which player each account in the game belongs to. Anything about someone we don't know is left out. */
+  saveFights(id: number, { duels, clutches, aces }: Fights, who: Map<string, string>) {
+    this.transaction(() => {
+      this.run('DELETE FROM duels WHERE match_id = ?', id);
+      for (const { killer, victim, kills } of duels) {
+        const [a, b] = [who.get(killer), who.get(victim)];
+        if (a && b) this.run('INSERT INTO duels VALUES (?, ?, ?, ?)', id, a, b, kills);
+      }
+      for (const [account, playerId] of who) {
+        const won = clutches.filter((clutch) => clutch.player === account).map((clutch) => clutch.against).sort((a, b) => b - a);
+        this.run(
+          'UPDATE match_players SET clutches = ?, aces = ? WHERE match_id = ? AND player_id = ?',
+          JSON.stringify(won), aces.filter((player) => player === account).length, id, playerId,
+        );
+      }
+    });
+  }
+
+  /** Who killed whom in these games. */
+  duels(matches: number[]): Duel[] {
+    return this.all(
+      `SELECT killer_id, victim_id, sum(kills) AS kills FROM duels WHERE match_id IN (${matches.map(() => '?').join()}) GROUP BY killer_id, victim_id`,
+      ...matches,
+    ).map((row) => ({ killer: row.killer_id, victim: row.victim_id, kills: row.kills }));
+  }
+
+  /** Games with a scoreboard from before fights were kept, newest first. */
+  withoutFights(game: GameId): { id: number; externalId: string }[] {
+    return this.all(
+      `SELECT id, external_id FROM matches WHERE game = ? AND status = 'done' AND external_id IS NOT NULL
+       AND id NOT IN (SELECT match_id FROM match_players WHERE clutches IS NOT NULL) ORDER BY ended_at DESC`,
+      game,
+    ).map((row) => ({ id: row.id, externalId: row.external_id }));
   }
 
   setVoid(id: number, isVoid: boolean) {
@@ -604,6 +653,8 @@ export class Store {
         adr: row.adr,
         hs: row.hs,
         firstKills: row.first_kills,
+        clutches: row.clutches && JSON.parse(row.clutches),
+        aces: row.aces,
         playedAs: row.played_as,
       });
       lines.set(row.match_id, list);

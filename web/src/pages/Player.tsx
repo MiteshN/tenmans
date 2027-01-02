@@ -11,7 +11,7 @@ import { RiotForm } from './Onboarding.tsx';
 
 export function PlayerPage() {
   const { id } = useParams();
-  const { me } = useBoot();
+  const { me, statsEnabled } = useBoot();
   const change = useStore((s) => s.match?.seq);
   // The live card, so edits to your own profile show up at once.
   const card = useStore((s) => s.players.get(id!));
@@ -47,6 +47,7 @@ export function PlayerPage() {
             <p className="player-riot">
               <RankIcon player={card} size={40} />
               <span><strong>{card.riot.tierName}</strong> {card.riot.tier > 0 && `${card.riot.rr} RR`}<br /><span className="muted">{card.riot.handle}, peak {card.riot.peakTierName}</span></span>
+              {statsEnabled && <RefreshButton key={card.id} id={card.id} />}
               <a className="btn" href={tracker!} target="_blank" rel="noreferrer">tracker.gg</a>
               {compare}
             </p>
@@ -104,6 +105,18 @@ export function PlayerPage() {
       </div>
     </div>
   );
+}
+
+/** Rank, agents and map records look after themselves twice a day. This is for right after a good session. */
+function RefreshButton({ id }: { id: string }) {
+  const [busy, setBusy] = useState(false);
+  const refresh = async () => {
+    setBusy(true);
+    const done = await attempt(api(`/players/${id}/refresh`, { method: 'POST' }));
+    setBusy(false);
+    if (done) useStore.getState().say('Rank, agents and map records are up to date.');
+  };
+  return <Button className="player-refresh" disabled={busy} onClick={refresh}>{busy ? 'Refreshing…' : 'Refresh'}</Button>;
 }
 
 function AgentTable({ title, note, agents, empty }: { title: string; note: string; agents: AgentTally[]; empty: string }) {

@@ -74,6 +74,7 @@ const game = (teams: [string[], string[]], as: Record<string, string> = {}): Ext
       kills: as[id] ? 40 : 20 - i, deaths: 14, assists: 3, acs: as[id] ? 400 : 260 - i * 20 - t, adr: 150, hs: 0.2, firstKills: 1,
     })),
   ),
+  fights: { duels: [], clutches: [], aces: [] },
 });
 
 describe('swapping a player', () => {

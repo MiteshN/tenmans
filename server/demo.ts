@@ -79,10 +79,11 @@ function seedHistory(store: Store, content: GameContent) {
           const team = (id * 7 + i * 3 + f.skill) % 5 < (chance > 0.5 ? 3 : 2) ? 0 : 1;
           store.placeBet(id, f.id, team, STAKES[(id + i) % 3]!, team === 0 ? chance : 1 - chance, start);
         });
-        const { score, players } = playGame(option.teams, agentId);
+        const { score, players, fights } = playGame(option.teams, agentId);
         if (random() > 0.06) {
           const stats = new Map(players.map((p) => [p.puuid.slice('puuid-'.length), p]));
           store.attachScoreboard(id, { id: `seed-${id}`, map: lobby.map }, stats);
+          store.saveFights(id, fights, new Map(players.map((p) => [p.puuid, p.puuid.slice('puuid-'.length)])));
         }
         store.finishMatch(id, score, start + 42 * 60_000);
         lobby = finishMap({ ...lobby, maps: lobby.maps.map((map, i) => (i === index ? { ...map, matchId: id } : map)) }, score);

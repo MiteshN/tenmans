@@ -11,6 +11,7 @@ import {
   type Played,
   type StatsProvider,
 } from './provider.ts';
+import { fightsOf } from '../core/fights.ts';
 
 const BASE = 'https://api.henrikdev.xyz';
 const TIMEOUT_MS = 25_000;
@@ -59,7 +60,8 @@ export type RawMatch = {
   };
   players: RawPlayer[];
   teams: { team_id: string; rounds: { won: number; lost: number } }[];
-  kills: { round: number; time_in_round_in_ms: number; killer: { puuid: string } }[];
+  rounds: { id: number; winning_team: string }[];
+  kills: { round: number; time_in_round_in_ms: number; killer: { puuid: string }; victim: { puuid: string } }[];
 };
 
 export function parseMatch(raw: RawMatch): ExternalMatch | null {
@@ -104,6 +106,11 @@ export function parseMatch(raw: RawMatch): ExternalMatch | null {
     endedAt: startedAt + raw.metadata.game_length_in_ms,
     score: { Red: red, Blue: blue },
     players,
+    fights: fightsOf(
+      new Map(players.map((p) => [p.puuid, p.side])),
+      raw.kills.map((kill) => ({ round: kill.round, at: kill.time_in_round_in_ms, killer: kill.killer.puuid, victim: kill.victim.puuid })),
+      new Map(raw.rounds.map((round) => [round.id, round.winning_team])),
+    ),
   };
 }
 
@@ -238,6 +245,14 @@ export class HenrikStats implements StatsProvider {
       throw error;
     });
     return data.map(parseMatch).filter((match) => match !== null);
+  }
+
+  async match(id: string, region: string): Promise<ExternalMatch | null> {
+    const raw: RawMatch | null = await this.get(`/valorant/v4/match/${region}/${id}`).catch((error) => {
+      if (error instanceof HttpError && error.status === 404) return null;
+      throw error;
+    });
+    return raw && parseMatch(raw);
   }
 
   async mapPool(): Promise<string[] | null> {

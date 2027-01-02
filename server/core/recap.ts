@@ -1,11 +1,16 @@
 // What stood out: the best player of a game, and the awards for a night or an act.
 
-import type { Award, MatchSummary, TeamIndex } from '../../shared/types.ts';
+import type { Award, Duel, MatchSummary, TeamIndex } from '../../shared/types.ts';
 
 /** Two games further apart than this are from different nights. */
 const NIGHT_GAP_MS = 5 * 60 * 60_000;
 /** Shorter win streaks happen every night. */
 const STREAK = 3;
+/** A nemesis kills someone at least this often, and this much more than the other way round. */
+const NEMESIS_KILLS = 5;
+const NEMESIS_LEAD = 3;
+/** One on one happens every game. */
+const CLUTCH = 2;
 
 const wonBy = ({ score }: Pick<MatchSummary, 'score'>, team: TeamIndex) => score !== null && score[team] > score[team === 0 ? 1 : 0];
 
@@ -36,7 +41,7 @@ export function nights<T extends { startedAt: number; endedAt: number }>(games: 
 type Tally = { id: string; gained: number; wins: number; losses: number; mvps: number; acs: number; rated: number; run: number; best: number };
 
 /** The awards for some games. Ones nobody earned are left out. */
-export function awards(matches: MatchSummary[], period: 'night' | 'act'): Award[] {
+export function awards(matches: MatchSummary[], period: 'night' | 'act', duels: Duel[] = []): Award[] {
   const games = matches.filter((match) => match.status === 'done' && match.score).sort((a, b) => a.endedAt! - b.endedAt! || a.id - b.id);
   const people = new Map<string, Tally>();
   for (const match of games) {
@@ -71,6 +76,42 @@ export function awards(matches: MatchSummary[], period: 'night' | 'act'): Award[
   const climber = top((t) => t.gained);
   if (climber && climber.gained > 0) {
     out.push({ kind: 'climber', title: 'Biggest climber', playerId: climber.id, matchId: null, map: null, value: `+${climber.gained} Elo`, note: `${climber.wins}W ${climber.losses}L` });
+  }
+  const names = new Map(games.flatMap((match) => match.lines.map((line) => [line.playerId, line.name] as const)));
+  const nemesis = duels
+    .map((duel) => ({ ...duel, back: duels.find((other) => other.killer === duel.victim && other.victim === duel.killer)?.kills ?? 0 }))
+    .filter(({ kills, back }) => kills >= NEMESIS_KILLS && kills - back >= NEMESIS_LEAD)
+    .sort((a, b) => b.kills - b.back - (a.kills - a.back) || b.kills - a.kills || (a.killer < b.killer ? -1 : 1))[0];
+  if (nemesis) {
+    const { killer, victim, kills, back } = nemesis;
+    const name = names.get(victim)!;
+    out.push({
+      kind: 'nemesis', title: `${name}'s nemesis`, playerId: killer, rivalId: victim, matchId: null, map: null,
+      value: `${kills} kills on ${name}`, note: back === 0 ? 'None the other way' : `${back} the other way`,
+    });
+  }
+  const lines = games.flatMap((match) => match.lines.map((line) => ({ match, line })));
+  const on = (map: string | null) => (map ? ` on ${map}` : '');
+  const won = (id: string) => lines.filter(({ line }) => line.playerId === id).reduce((total, { line }) => total + (line.clutches?.length ?? 0), 0);
+  const clutch = lines
+    .filter(({ line }) => (line.clutches?.[0] ?? 0) >= CLUTCH)
+    .sort((a, b) => b.line.clutches![0]! - a.line.clutches![0]! || won(b.line.playerId) - won(a.line.playerId))[0];
+  if (clutch) {
+    const { match, line } = clutch;
+    const total = won(line.playerId);
+    out.push({
+      kind: 'clutch', title: 'Biggest clutch', playerId: line.playerId, matchId: match.id, map: match.map,
+      value: `1v${line.clutches![0]}${on(match.map)}`, note: total === 1 ? 'The only one they won' : `${total} clutches in all`,
+    });
+  }
+  const aced = Map.groupBy(lines.filter(({ line }) => line.aces), ({ line }) => line.playerId);
+  const ace = [...aced.values()].map((all) => ({ ...all[0]!, total: all.reduce((sum, { line }) => sum + line.aces!, 0) })).sort((a, b) => b.total - a.total)[0];
+  if (ace) {
+    const { match, line, total } = ace;
+    out.push({
+      kind: 'ace', title: total === 1 ? 'Ace' : 'Most aces', playerId: line.playerId, matchId: match.id, map: match.map,
+      value: total === 1 ? 'All five in one round' : `${total} aces`, note: total > 1 ? `The first one${on(match.map)}` : match.map ? `On ${match.map}` : 'Alone against the whole team',
+    });
   }
   const best = games
     .flatMap((match) => match.lines.filter((line) => line.acs !== null).map((line) => ({ match, line })))
