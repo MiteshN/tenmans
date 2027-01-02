@@ -5,6 +5,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  AgentInfo,
   BestOf,
   GameId,
   LadderRow,
@@ -757,6 +758,11 @@ export class Store {
     }));
   }
 
+  /** Works every rating out again, for when the rules or an agent's role changed. */
+  replay(game: GameId) {
+    this.transaction(() => this.rebuildLadder(game));
+  }
+
   /** Replays every finished game in order. A few hundred games take milliseconds. */
   rebuildLadder(game: GameId) {
     type Rating = { elo: number; peak: number; games: number; wins: number; losses: number; streak: number };
@@ -775,6 +781,7 @@ export class Store {
       if (list) list.push(row);
       else lines.set(row.match_id, [row]);
     }
+    const roleOf = new Map(this.setting<{ agents: AgentInfo[] }>('content')?.agents.map((agent) => [agent.id, agent.role]));
     const update = this.db.prepare('UPDATE match_players SET elo_before = ?, elo_delta = ? WHERE match_id = ? AND player_id = ?');
 
     for (const match of this.all("SELECT id, score_a, score_b FROM matches WHERE game = ? AND status = 'done' ORDER BY ended_at, id", game)) {
@@ -787,10 +794,8 @@ export class Store {
           team: row.team as TeamIndex,
           elo: rating.elo,
           gamesPlayed: rating.games,
-          stats:
-            row.acs === null
-              ? null
-              : { kills: row.kills, deaths: row.deaths, assists: row.assists, acs: row.acs, adr: row.adr, firstKills: row.first_kills },
+          role: roleOf.get(row.agent) ?? null,
+          acs: row.acs as number | null,
         };
       });
       const changes = eloChanges(rated, winner);

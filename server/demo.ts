@@ -52,7 +52,7 @@ function seedHistory(store: Store, content: GameContent) {
   addFriends(store, content, now - 300 * DAY);
   store.savePlayer(NEW_PLAYER.id, NEW_PLAYER.name, null, now);
 
-  const agentId = (name: string) => content.agents.find((agent) => agent.name === name)?.id ?? null;
+  const agentInfo = (name: string) => content.agents.find((agent) => agent.name === name);
   // Game nights, two or three games each, over the last seven months.
   for (let day = 212; day > 0; day -= 5 + Math.floor(random() * 5)) {
     const present = shuffled(FRIENDS).slice(0, 10);
@@ -79,7 +79,7 @@ function seedHistory(store: Store, content: GameContent) {
           const team = (id * 7 + i * 3 + f.skill) % 5 < (chance > 0.5 ? 3 : 2) ? 0 : 1;
           store.placeBet(id, f.id, team, STAKES[(id + i) % 3]!, team === 0 ? chance : 1 - chance, start);
         });
-        const { score, players, fights } = playGame(option.teams, agentId);
+        const { score, players, fights } = playGame(option.teams, agentInfo);
         if (random() > 0.06) {
           const stats = new Map(players.map((p) => [p.puuid.slice('puuid-'.length), p]));
           store.attachScoreboard(id, { id: `seed-${id}`, map: lobby.map }, stats);

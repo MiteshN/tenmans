@@ -107,6 +107,8 @@ export class App extends EventEmitter<AppEvents> {
   }
 
   start() {
+    // An update may have changed how Elo works.
+    this.store.replay(GAME);
     this.timers.push(
       setInterval(() => this.tick(), TICK_MS),
       setInterval(() => void this.checkMatches(), CHECK_EVERY_MS),

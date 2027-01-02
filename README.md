@@ -76,8 +76,10 @@ Twice a day the site looks up what each linked player has played in ranked this 
 ### How Elo works
 
 - You start from your Valorant rank: Gold 1 is about 1060, Immortal 1 about 1540.
-- A win against a stronger team is worth more. Your first eight games count for half again as much.
-- Playing better than your teammates earns up to 35% more on a win, or loses up to 35% less on a loss. Winners always gain and losers always lose.
+- An even game is worth 12. A win against a stronger team is worth more, and your first eight games count for half again as much.
+- How you played adds or takes off up to 12. Your combat score is compared with what someone with your Elo, on the role you played, usually gets. Initiators score less than duelists, so they aren't expected to keep up with them.
+- Winners always gain and losers always lose.
+- Scores typed in by hand only count the result.
 - Voiding or correcting a match works out every later game again.
 
 ### How predictions work

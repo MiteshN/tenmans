@@ -188,6 +188,9 @@ export function MatchPage() {
           <p key={line.playerId} className="banner"><strong>{line.name}</strong>'s linked account wasn't in this game, but <strong>{line.playedAs}</strong> was. If that was someone else, {me.admin ? 'use "Fix who played" below' : 'ask an admin to fix it'}.</p>
         ))}
         {([0, 1] as TeamIndex[]).map((team) => <Scoreboard key={team} match={match} team={team} />)}
+        {match.status === 'done' && match.lines.every((line) => line.acs !== null) && (
+          <p className="muted">Elo counts the result first, then how you played for your Elo and the role you were on. So the top fragger doesn't always gain the most.</p>
+        )}
         <DuelGrid match={match} />
         {winner !== null && match.status === 'done' && <Calls matchId={match.id} winner={winner} change={change} />}
         <div className="actions">

@@ -76,7 +76,7 @@ describe('a game night', () => {
     const match = store.match(1)!;
     expect(match).toMatchObject({ status: 'done', score: [13, 5], hasScoreboard: false });
     const winner = app.players().find((p) => p.id === lobby.teams[0][0])!;
-    expect(winner).toMatchObject({ elo: 1024, games: 1, wins: 1, streak: 1, form: [true] });
+    expect(winner).toMatchObject({ elo: 1018, games: 1, wins: 1, streak: 1, form: [true] });
     expect(app.players().reduce((sum, p) => sum + p.elo, 0)).toBe(10_000);
   });
 
@@ -93,6 +93,25 @@ describe('a game night', () => {
     // The same game can't count twice.
     playToLive();
     expect(await app.checkMatches(2)).toBe(false);
+  });
+
+  it('works Elo out again by the agents people played, once their roles are known', async () => {
+    link();
+    const { lobby } = playToLive();
+    const game = external(lobby.teams);
+    history = [{ ...game, players: game.players.map((p, i) => ({ ...p, agent: i === 0 ? 'fade' : 'jett', acs: 200 })) }];
+    await app.checkMatches(1);
+    const gain = (i: number) => store.match(1)!.lines.find((l) => l.playerId === lobby.teams[0][i])!.eloDelta;
+    expect(gain(0)).toBe(gain(1));
+    const before = gain(0);
+    store.setSetting('content', { agents: [{ id: 'fade', name: 'Fade', role: 'Initiator' }, { id: 'jett', name: 'Jett', role: 'Duelist' }], maps: [], acts: [], rankSet: null });
+    store.replay('valorant');
+    expect(gain(0)).toBeGreaterThan(before);
+    expect(gain(1)).toBeLessThan(before);
+    expect(app.players().find((p) => p.id === lobby.teams[0][0])!.elo).toBe(1000 + gain(0));
+    const once = store.match(1)!.lines;
+    store.replay('valorant');
+    expect(store.match(1)!.lines).toEqual(once);
   });
 
   it('only asks the stats service once when people mash "Check now"', async () => {
@@ -183,7 +202,7 @@ describe('a series night', () => {
     const second = app.lobby(lobby.id);
     expect(second).toMatchObject({ status: 'live', matchId: 2, map: lobby.maps[1]!.map, teams: lobby.teams });
     // Map 2 starts from the Elo that map 1 left behind.
-    expect(store.match(2)!.lines.find((l) => l.playerId === lobby.teams[0][0])!.eloBefore).toBe(1024);
+    expect(store.match(2)!.lines.find((l) => l.playerId === lobby.teams[0][0])!.eloBefore).toBe(1018);
     expect(store.match(2)!.winChance).toBeGreaterThan(0.5);
     settle(lobby.id, [7, 13]);
     settle(lobby.id, [13, 11]);

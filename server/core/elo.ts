@@ -1,13 +1,24 @@
 // Ratings: where a player starts, who is likely to win, and what a game is worth.
 
+import type { Role } from '../../shared/types.ts';
+
 export const DEFAULT_ELO = 1000;
 
-const K = 32;
+/** An even game is worth half of this. */
+const K = 24;
 /** The first games move faster, so a wrong starting guess fixes itself quickly. */
-const K_NEW = 48;
 const NEW_PLAYER_GAMES = 8;
-/** A great or terrible game changes the result by at most this share. */
-const PERFORMANCE_WEIGHT = 0.35;
+const NEW_PLAYER_SPEED = 1.5;
+
+// What's expected of someone, measured on public ranked games in January 2027
+// (10 people over 6,506 games, and all ten players in 93 games, Platinum to Radiant).
+/** Combat score an average player gets on each role, against the average of all four. */
+export const ROLE_ACS: Record<Role, number> = { Duelist: 13, Controller: 9, Sentinel: -3, Initiator: -19 };
+/** Combat score that comes with every point of Elo: about 7.6 for a rank step of 40. */
+export const ACS_PER_ELO = 0.19;
+/** Elo for every point of combat score above or below that, and the most one game can count. */
+const PLAY_PER_ACS = 0.15;
+const PLAY_MOST = 12;
 
 /**
  * Starting Elo from a Valorant rank. Tier 3 is Iron 1, 27 is Radiant; each step is
@@ -35,56 +46,47 @@ export type RatedLine = {
   team: 0 | 1;
   elo: number;
   gamesPlayed: number;
-  stats: { kills: number; deaths: number; assists: number; acs: number; adr: number; firstKills: number } | null;
+  /** The role of the agent they played, if it's known. */
+  role: Role | null;
+  /** Combat score per round, if there's a scoreboard. */
+  acs: number | null;
 };
 
-/** One number for how well someone played. Only ever compared within the same match. */
-export function performanceScore(stats: NonNullable<RatedLine['stats']>): number {
-  const kd = stats.kills / Math.max(1, stats.deaths);
-  return stats.acs + stats.adr * 0.5 + (kd - 1) * 60 + stats.assists * 3 + stats.firstKills * 8;
-}
-
 /**
- * How each player did against their own team's average, from -1 to 1.
- * It sums to zero per team, so performance only moves points between teammates.
+ * Elo each player gains or loses for how they played, before the result counts.
+ * It compares them with what their Elo and role predict, not with the top of the scoreboard,
+ * so a rating settles where someone plays as expected instead of climbing forever.
+ * Only the difference with their own team counts: the whole team scores more in a win.
  */
-export function performanceByPlayer(lines: RatedLine[]): Map<string, number> {
-  const result = new Map<string, number>();
-  if (lines.some((line) => line.stats === null)) {
-    for (const line of lines) result.set(line.playerId, 0);
-    return result;
-  }
+export function playPoints(lines: RatedLine[]): Map<string, number> {
+  const points = new Map(lines.map((line) => [line.playerId, 0]));
+  if (lines.some((line) => line.acs === null)) return points;
   for (const team of [0, 1] as const) {
     const side = lines.filter((line) => line.team === team);
-    const scores = side.map((line) => performanceScore(line.stats!));
-    const mean = average(scores);
-    // The floor stops tiny differences in an even team from counting as big ones.
-    const spread = Math.max(90, ...scores.map((score) => Math.abs(score - mean)));
-    side.forEach((line, i) => result.set(line.playerId, (scores[i]! - mean) / spread));
+    const above = side.map((line) => line.acs! - line.elo * ACS_PER_ELO - (line.role ? ROLE_ACS[line.role] : 0));
+    const mean = average(above);
+    side.forEach((line, i) => points.set(line.playerId, Math.max(-PLAY_MOST, Math.min(PLAY_MOST, (above[i]! - mean) * PLAY_PER_ACS))));
   }
-  return result;
+  return points;
 }
 
 /** Elo change per player. Winners always gain at least 1, losers always lose at least 1. */
 export function eloChanges(lines: RatedLine[], winner: 0 | 1 | null): Map<string, number> {
-  const avg = ([0, 1] as const).map((team) => average(lines.filter((l) => l.team === team).map((l) => l.elo)));
-  const chanceA = winChance(avg[0]!, avg[1]!);
-  const performance = performanceByPlayer(lines);
+  const [a, b] = ([0, 1] as const).map((team) => average(lines.filter((l) => l.team === team).map((l) => l.elo))) as [number, number];
+  const chanceA = winChance(a, b);
+  const play = playPoints(lines);
   const changes = new Map<string, number>();
 
   for (const line of lines) {
     const expected = line.team === 0 ? chanceA : 1 - chanceA;
-    const actual = winner === null ? 0.5 : winner === line.team ? 1 : 0;
-    const k = line.gamesPlayed < NEW_PLAYER_GAMES ? K_NEW : K;
-    const base = k * (actual - expected);
+    const speed = line.gamesPlayed < NEW_PLAYER_GAMES ? NEW_PLAYER_SPEED : 1;
     if (winner === null) {
-      changes.set(line.playerId, Math.round(base));
+      changes.set(line.playerId, Math.round(speed * K * (0.5 - expected)));
       continue;
     }
-    // Playing well makes a win worth more and a loss cost less.
-    const bonus = Math.abs(base) * PERFORMANCE_WEIGHT * performance.get(line.playerId)!;
-    const change = Math.round(base + bonus);
-    changes.set(line.playerId, actual === 1 ? Math.max(1, change) : Math.min(-1, change));
+    const won = winner === line.team;
+    const change = Math.round(speed * (K * ((won ? 1 : 0) - expected) + play.get(line.playerId)!));
+    changes.set(line.playerId, won ? Math.max(1, change) : Math.min(-1, change));
   }
   return changes;
 }

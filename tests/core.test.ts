@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fairTeams, unfairness, WISH_ROOM, type BalancePlayer } from '../server/core/balance.ts';
 import { rolesPlayed } from '../server/core/roles.ts';
-import { eloChanges, performanceByPlayer, seedElo, winChance, type RatedLine } from '../server/core/elo.ts';
+import { ACS_PER_ELO, eloChanges, playPoints, ROLE_ACS, seedElo, winChance, type RatedLine } from '../server/core/elo.ts';
 import {
   applyAction,
   applyTimeout,
@@ -58,31 +58,54 @@ describe('elo', () => {
       team: i < 5 ? 0 : 1,
       elo: 1000,
       gamesPlayed: 20,
-      stats: stats ? { kills: 10 + i, deaths: 15, assists: 4, acs: 150 + i * 15, adr: 120 + i * 5, firstKills: i % 3 } : null,
+      role: null,
+      acs: stats ? 150 + i * 15 : null,
     }));
 
   it('is plain win/loss without a scoreboard', () => {
     const changes = eloChanges(lines(false), 0);
-    expect(changes.get('p0')).toBe(16);
-    expect(changes.get('p9')).toBe(-16);
+    expect(changes.get('p0')).toBe(12);
+    expect(changes.get('p9')).toBe(-12);
+    expect(eloChanges(lines(false).map((l) => ({ ...l, gamesPlayed: 7 })), 0).get('p0')).toBe(18);
+    // Also when only one player's numbers are missing, because there's nothing fair to compare with.
+    const partly = lines(true).map((l) => (l.playerId === 'p2' ? { ...l, acs: null } : l));
+    expect(ids.slice(0, 5).map((id) => eloChanges(partly, 0).get(id))).toEqual([12, 12, 12, 12, 12]);
   });
 
-  it('rewards performance without moving the team total much', () => {
+  it('adds up to 12 for playing better than expected, and a win always gains', () => {
     const changes = eloChanges(lines(true), 0);
     const winners = ids.slice(0, 5).map((id) => changes.get(id)!);
     const losers = ids.slice(5).map((id) => changes.get(id)!);
-    expect(Math.min(...winners)).toBeGreaterThan(0);
-    expect(Math.max(...losers)).toBeLessThan(0);
-    expect(winners[4]).toBeGreaterThan(winners[0]!);
-    expect(losers[4]).toBeGreaterThan(losers[0]!);
-    expect(Math.abs(winners.reduce((a, b) => a + b, 0) - 80)).toBeLessThanOrEqual(3);
+    expect(winners).toEqual([...winners].sort((x, y) => x - y));
+    expect(losers).toEqual([...losers].sort((x, y) => x - y));
+    // Playing well moves Elo between teammates. It doesn't make more of it.
+    expect(Math.abs(winners.reduce((x, y) => x + y, 0) - 60)).toBeLessThanOrEqual(3);
+    const wild = lines(true).map((l, i) => ({ ...l, acs: i % 5 === 0 ? 20 : i % 5 === 4 ? 500 : 200 }));
+    for (const change of eloChanges(wild, 0).values()) expect(Math.abs(change)).toBeLessThanOrEqual(24);
+    expect(eloChanges(wild, 0).get('p0')).toBe(1);
+    expect(eloChanges(wild, 1).get('p4')).toBe(-1);
   });
 
-  it('keeps performance centred per team and within -1..1', () => {
-    const perf = performanceByPlayer(lines(true));
-    const team = ids.slice(0, 5).map((id) => perf.get(id)!);
-    expect(team.reduce((a, b) => a + b, 0)).toBeCloseTo(0);
-    expect(Math.max(...perf.values())).toBeLessThanOrEqual(1);
+  it('expects more from a higher Elo, and less from an initiator than from a duelist', () => {
+    const level = lines(true).map((l) => ({ ...l, acs: 200 }));
+    const points = (change: Partial<RatedLine>) => playPoints(level.map((l) => (l.playerId === 'p0' ? { ...l, ...change } : l))).get('p0')!;
+    expect(points({})).toBeCloseTo(0);
+    expect(points({ elo: 1200 })).toBeLessThan(-3);
+    expect(points({ elo: 1200, acs: 200 + 200 * ACS_PER_ELO })).toBeCloseTo(0);
+    expect(points({ role: 'Initiator' })).toBeGreaterThan(2);
+    expect(points({ role: 'Initiator' })).toBeGreaterThan(points({ role: 'Duelist' }) + 3);
+    expect(points({ role: 'Duelist', acs: 200 + ROLE_ACS.Duelist })).toBeCloseTo(0);
+  });
+
+  it("settles instead of letting the top scorer climb forever", () => {
+    // Two equal teams that take turns winning. p4 always scores what a player 150 above the rest would.
+    const elo = new Map(ids.map((id) => [id, 1200]));
+    for (let game = 0; game < 400; game++) {
+      const rated = ids.map((id, i): RatedLine => ({ playerId: id, team: i < 5 ? 0 : 1, elo: elo.get(id)!, gamesPlayed: 20, role: null, acs: 200 + (id === 'p4' ? 150 * ACS_PER_ELO : 0) }));
+      for (const [id, change] of eloChanges(rated, game % 2 === 0 ? 0 : 1)) elo.set(id, elo.get(id)! + change);
+      if (game === 199) expect(elo.get('p4')! - elo.get('p0')!).toBeGreaterThan(110);
+    }
+    expect(elo.get('p4')! - elo.get('p0')!).toBeLessThan(170);
   });
 
   it('gives the underdog more for a win', () => {

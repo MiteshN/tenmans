@@ -1,9 +1,9 @@
 // Made-up friends who join, draft, vote and play. The demo and the test mode use them; a real server never loads this.
 
-import type { Act, Lobby, MatchSummary, Role } from '../shared/types.ts';
+import type { Act, AgentInfo, Lobby, MatchSummary, Role } from '../shared/types.ts';
 import type { Actor, App } from './app.ts';
 import { STAKES } from './core/bets.ts';
-import { seedElo, winChance } from './core/elo.ts';
+import { ACS_PER_ELO, ROLE_ACS, seedElo, winChance } from './core/elo.ts';
 import type { Fights } from './core/fights.ts';
 import { LOBBY_SIZE, mapStep, remainingMaps, turnOf, undrafted } from './core/lobby.ts';
 import type { Store } from './db.ts';
@@ -62,7 +62,7 @@ export const shuffled = <T>(items: T[]): T[] =>
 const find = (id: string) => FRIENDS.find((f) => f.id === id);
 const skill = (id: string) => find(id)?.skill ?? 1000;
 
-export function playGame(teams: [string[], string[]], agentId: (name: string) => string | null) {
+export function playGame(teams: [string[], string[]], agentInfo: (name: string) => AgentInfo | undefined) {
   const mean = (team: string[]) => team.reduce((sum, id) => sum + skill(id), 0) / team.length;
   const firstWins = random() < winChance(mean(teams[0]), mean(teams[1]));
   const close = random();
@@ -73,14 +73,16 @@ export function playGame(teams: [string[], string[]], agentId: (name: string) =>
   const players = teams.flatMap((team, t) => {
     const taken = new Set<string>();
     return team.map((id): ExternalPlayer => {
-      const form = (skill(id) - 1200) / 9 + (random() - 0.5) * 110 + (score[t]! > score[1 - t]! ? 18 : -18);
-      const acs = Math.round(Math.max(90, 205 + form));
-      const kills = Math.max(3, Math.round((acs / 290) * rounds * (0.92 + random() * 0.16)));
+      const [luck, aim] = [random(), random()];
       const agents = find(id)?.agents ?? ['Sage'];
-      const agent = agents.find((name, i) => !taken.has(name) && (random() < 0.65 || i === agents.length - 1)) ?? agents[0]!;
-      taken.add(agent);
+      const name = agents.find((name, i) => !taken.has(name) && (random() < 0.65 || i === agents.length - 1)) ?? agents[0]!;
+      taken.add(name);
+      const agent = agentInfo(name);
+      const form = (skill(id) - 1200) * ACS_PER_ELO + (agent ? ROLE_ACS[agent.role] : 0) + (luck - 0.5) * 150 + (score[t]! > score[1 - t]! ? 16 : -16);
+      const acs = Math.round(Math.max(90, 205 + form));
+      const kills = Math.max(3, Math.round((acs / 290) * rounds * (0.92 + aim * 0.16)));
       return {
-        puuid: `puuid-${id}`, handle: `${id}#demo`, side: t === 0 ? 'Red' : 'Blue', agent: agentId(agent), kills,
+        puuid: `puuid-${id}`, handle: `${id}#demo`, side: t === 0 ? 'Red' : 'Blue', agent: agent?.id ?? null, kills,
         deaths: Math.max(5, Math.round(rounds * (0.72 - form / 700) + random() * 3)),
         assists: Math.round(2 + random() * 9),
         acs, adr: Math.round(acs * 0.66), hs: 0.14 + random() * 0.2, firstKills: Math.round(random() * 4),
@@ -202,7 +204,7 @@ export class PretendStats implements StatsProvider {
     const live = this.app?.activeLobbies().find((lobby) => lobby.status === 'live');
     const match = live?.matchId ? this.app!.store.match(live.matchId) : null;
     if (!live || !match || Date.now() - match.startedAt < this.gameMs) return [];
-    const { score, players: made, fights } = playGame(live.teams, (name) => this.app!.content.agents.find((a) => a.name === name)?.id ?? null);
+    const { score, players: made, fights } = playGame(live.teams, (name) => this.app!.content.agents.find((a) => a.name === name));
     // Whoever linked their own Riot ID shows up under it, like in a real game.
     const linked = new Map(this.app!.store.accounts('valorant').map((account) => [FAKE_ID + account.playerId, account.puuid]));
     const real = (puuid: string) => linked.get(puuid) ?? puuid;
